@@ -260,6 +260,34 @@ describe('one voice per layer', () => {
     expect(liveSources()).toHaveLength(1)
   })
 
+  it('keeps a live layer playing when ambient layers are reordered', async () => {
+    const engine = AmbientEngine.getInstance()
+    const first = layer({ id: 'layer-1', name: 'Wind', mode: 'loop', order: 0 })
+    const second = layer({
+      id: 'layer-2',
+      name: 'Rain',
+      mode: 'loop',
+      clips: [clipB],
+      order: 1,
+    })
+    engine.startClimate(climate([first, second]), 0)
+    await flush()
+    const runningSources = [...liveSources()]
+    expect(runningSources).toHaveLength(2)
+
+    engine.syncClimate(
+      climate([
+        { ...second, order: 0 },
+        { ...first, order: 1 },
+      ]),
+    )
+    await flush()
+
+    expect(runningSources.every((s) => !s.choked && s.playing)).toBe(true)
+    expect(startedSources).toHaveLength(2)
+    expect(liveSources()).toEqual(runningSources)
+  })
+
   it('keeps a live layer playing when Collect Media remaps its file path', async () => {
     const engine = AmbientEngine.getInstance()
     engine.startClimate(climate([layer({ mode: 'loop' })]), 0)
@@ -395,6 +423,42 @@ describe('one voice per layer', () => {
 
     expect(first.playing).toBe(false)
     expect(liveSources().length).toBeLessThanOrEqual(1)
+  })
+
+  it('stops a sounding one-shot layer and clears its sounding state', async () => {
+    const engine = AmbientEngine.getInstance()
+    engine.startClimate(climate([layer({ mode: 'oneshot' })]), 0)
+    await flush()
+
+    engine.triggerLayer('layer-1')
+    await flush()
+    expect(liveSources()).toHaveLength(1)
+
+    const { useAudioStore } = await import('../../src/renderer/src/store/audioStore')
+    expect(useAudioStore.getState().ambientRuntime['layer-1']?.sounding).toBe(true)
+
+    engine.stopTriggeredLayer('layer-1')
+
+    expect(liveSources()).toHaveLength(0)
+    expect(useAudioStore.getState().ambientRuntime['layer-1']?.sounding).toBe(false)
+    // Safe no-op for unknown layers.
+    expect(() => engine.stopTriggeredLayer('missing-layer')).not.toThrow()
+  })
+
+  it('cancels an in-flight one-shot decode when stopTriggeredLayer is called', async () => {
+    const loads = gatedLoads()
+    const engine = AmbientEngine.getInstance()
+    engine.startClimate(climate([layer({ mode: 'oneshot' })]), 0)
+    await flush()
+
+    engine.triggerLayer('layer-1')
+    await flush()
+    engine.stopTriggeredLayer('layer-1')
+
+    loads.release('a.wav')
+    await flush()
+
+    expect(startedSources).toHaveLength(0)
   })
 
   it('keeps a loop layer to one voice and applies pitch variation per activation', async () => {

@@ -170,17 +170,22 @@ describe('deleteAmbientLayer and reorderAmbientLayers', () => {
     expect(layers.map((l) => l.order)).toEqual([0, 1])
   })
 
-  it('reorders layers by the given id list', () => {
+  it('reorders layers by the given id list and persists the new order', () => {
     const { campaignId, climateId } = setup()
     const a = useCampaignStore.getState().createAmbientLayer(campaignId, climateId, 'A')!
     const b = useCampaignStore.getState().createAmbientLayer(campaignId, climateId, 'B')!
     const c = useCampaignStore.getState().createAmbientLayer(campaignId, climateId, 'C')!
+    mockApi.saveCampaigns.mockClear()
 
     useCampaignStore.getState().reorderAmbientLayers(campaignId, climateId, [c.id, a.id, b.id])
 
     const layers = getClimate(campaignId, climateId).ambientLayers!
     expect(layers.map((l) => l.name)).toEqual(['C', 'A', 'B'])
     expect(layers.map((l) => l.order)).toEqual([0, 1, 2])
+    expect(mockApi.saveCampaigns).toHaveBeenCalledOnce()
+    const savedClimate = mockApi.saveCampaigns.mock.calls[0][0][0].climates[0]
+    expect(savedClimate.ambientLayers.map((l: { name: string }) => l.name)).toEqual(['C', 'A', 'B'])
+    expect(savedClimate.ambientLayers.map((l: { order: number }) => l.order)).toEqual([0, 1, 2])
   })
 })
 

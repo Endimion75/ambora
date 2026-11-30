@@ -1,6 +1,7 @@
 export type DropPosition = 'before' | 'after'
 
 export const TRACK_DRAG_TYPE = 'application/x-ambora-track'
+export const AMBIENT_LAYER_DRAG_TYPE = 'application/x-ambora-ambient-layer'
 
 export function reorderItemIds(
   ids: string[],

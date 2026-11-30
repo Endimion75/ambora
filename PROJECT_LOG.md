@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/security-maintenance` (branched from Task 001 commit `8dbc926`)
+- **Active Branch**: `dev/climate-controls` (branched from baseline commit `6df307c`)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -538,6 +538,33 @@ Remaining limitations:
   - **Collect Media filesystem races (TOCTOU)**: Per-segment `lstat()` + `realpath()` verification, `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`, and `dev`/`ino` + containment revalidation before cleanup narrow symlink/junction and deletion races substantially, but Node.js userland on Windows/POSIX cannot atomically combine directory/identity validation with `open` or `unlink` into a single kernel operation (`openat2`/`RESOLVE_NO_SYMLINKS` or `unlinkat` on a held dir fd); a local attacker with write access to `<userData>` racing in the narrow syscall window remains an OS-level residual limitation.
   - **Real Windows junction live execution**: Running `npm test` in a standard local Windows terminal (outside the sandbox) is still required to execute the live NTFS directory junction sub-check directly against the host filesystem.
   - **Deferred items**: WebSocket authentication, `Origin`/`Host` validation, and HTTP server hardening remain deferred to Task 002-D3; portable campaign backup/restoration including local audio assets remains in the high-priority functionality backlog.
+
+### Task 003 — Integrate Climate Card Controls (2026-11-30)
+
+- **Source & attribution**: Adapted from community contribution `elettrico/feature/climate-card-controls` by **Elettrico** (`elettrico@gmail.com`; common ancestor `25ae39d`, commits `fbeb263` & `ebfd314`) onto branch `dev/climate-controls` (baseline `6df307c`).
+- **Integrated features** (renderer-only; zero changes to `src/main/`, `src/preload/`, `src/shared/`, or `package.json`):
+  - **Play & stop controls on climate cards (`ClimateCard.tsx`, `ClimateGrid.tsx`)**: Persistent play/stop button (`<Play>`/`<Square>`) using `isActive = activeClimateId === climate.id && isPlaying`, stopping via `fadeToSilence()`, resuming paused active climates via `resume()`, and disabling the button while `isFadingToSilence` (matching `ClimateDetail.tsx`).
+  - **Direct ambient layer controls (`ClimateCard.tsx`)**: Radix `Popover` (`radix-ui` `1.4.3`, already installed) opened via the card's `+` button for climates with ambient layers, allowing direct loop/random layer toggling (`updateAmbientLayer` + `AmbientEngine.setLayerEnabled` whenever `isLive`, preserving paused-scene parity with `AmbientLayerRow.tsx`).
+  - **One-shot layer triggering & stopping (`AmbientEngine.ts`, `ClimateCard.tsx`)**: Added `AmbientEngine.stopTriggeredLayer(layerId)` (via `stopLayerSources`) and wired one-shot controls in the card popover to trigger (`triggerLayer`) or stop (`stopTriggeredLayer`) when active and enabled.
+  - **Drag-and-drop climate ordering (`ClimateCard.tsx`, `ClimateGrid.tsx`)**: Reuses `campaignStore.reorderClimates()` with `application/x-ambora-climate` drag state, dashed drop-target outline, `data-no-climate-drag` guards, and clean separation from external audio file drop-to-add.
+  - **Missing audio indicators (`climateAudioIssues.ts`, `ClimateCard.tsx`, `ClimateGrid.tsx`)**: Added `climateAudioIssues()` summarizing missing/unplayable local music tracks and ambient clips, surfaced as a warning badge on each card, backed by sequential, deduplicated, StrictMode-safe proactive probing in `ClimateGrid.tsx` via existing hardened `probeLocalTrack()`.
+- **Deferred from contributor branch**:
+  - Dev latency tracing (`debugLog.ts`, `debug:log` IPC, `ambora-debug.log` file writes, React `<Profiler>`): unrelated diagnostic tooling that would expand the audited 21-key `window.api` preload bridge.
+  - Campaign-switching loading overlay, `flushSync`/two-rAF grid deferral, and sidebar probe progress bar (`App.tsx`, `CampaignView.tsx`, `Sidebar.tsx`, `diagnosticsStore.ts`): unrelated UI latency optimization.
+  - Remote sync debouncing/coalescing (`useRemoteSync.ts`): out-of-scope remote synchronization redesign; existing immediate sync remains compatible with reordered climates and ambient state.
+  - `showItemInFolder` (`audio:show-in-folder` IPC + `FolderOpen` buttons in `AmbientLayerRow.tsx`, `Soundboard.tsx`, `TrackListItem.tsx`): outside climate-card scope and would introduce an unhardened OS shell IPC surface.
+- **Security & compatibility**: Preserved all Task 001 & Task 002 safeguards (`out/main/index.js` `156.51 kB` and `out/preload/index.js` `3.61 kB` unchanged), existing campaign schema/persistence validation, and remote DTO contracts.
+- **Automated verification (Task 003)**:
+  - Added `tests/unit/climateAudioIssues.test.ts` (3 tests) and expanded `tests/unit/ambientOverlap.test.ts` (+2 tests for `stopTriggeredLayer` sounding stop & in-flight decode cancellation).
+  - `npm run test`: **39 files, 386 passed**.
+  - `npm run typecheck`: **Pass (0 errors)**.
+  - `npm run lint`: **0 errors**, **0 non-CRLF warnings** on all touched files (**0 total warnings** on new LF files).
+  - `npm run build`: **Pass** (main/preload unchanged; renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Manual acceptance & follow-up fix (ambient layer drag-and-drop reordering)**:
+  - Owner confirmed all five Task 003 features passed manual acceptance in the isolated `ambora-dev` profile.
+  - **Root cause (pre-existing upstream bug, not a Task 003 regression)**: In `AmbientLayerRow.tsx`, `<GripVertical>` was rendered as a static non-draggable icon and `AmbientLayerList.tsx` never wired drag-and-drop or called `campaignStore.reorderAmbientLayers()`. Music tracks already used `TrackList.tsx` / `TrackListItem.tsx` (`TRACK_DRAG_TYPE`), and ambient clips have neither a grip handle nor a clip-reorder store action.
+  - **Fix (`reorderItems.ts`, `AmbientLayerList.tsx`, `AmbientLayerRow.tsx`, `Soundboard.tsx`)**: Added `AMBIENT_LAYER_DRAG_TYPE` and wired the six-dot grip handle as a draggable/keyboard-accessible button (`ArrowUp`/`ArrowDown` with focus preservation) calling existing `reorderItemIds()`, `moveItemId()`, and `campaignStore.reorderAmbientLayers()` (which persists via `saveCampaigns()` and updates `order` without interrupting live `AmbientEngine` playback). Isolated `AMBIENT_LAYER_DRAG_TYPE` from file-drop overlays in `AmbientLayerList.tsx`, expanded clip drop zones in `AmbientLayerRow.tsx`, and `Soundboard.tsx`.
+  - **Verification**: Expanded `tests/unit/ambientLayerStore.test.ts` (asserting `reorderAmbientLayers` persists updated orders) and `tests/unit/ambientOverlap.test.ts` (asserting `syncClimate` preserves live playback across layer reorders); `npm run test` **39 files, 387 passed**, `npm run typecheck` **Pass (0 errors)**, ESLint **0 errors / 0 non-CRLF warnings** on touched files. Manual restart persistence check in `ambora-dev` pending owner runtime confirmation.
 
 ## Development Lesson 001 - Validate Before Implementing
 

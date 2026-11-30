@@ -1,10 +1,16 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Plus, Upload, Waves } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { AmbientLayerRow } from '@/components/AmbientLayerRow'
 import { useCampaignStore } from '@/store/campaignStore'
 import { ACCEPTED_AUDIO_EXTENSIONS, AMBIENT_DEFAULTS } from '@/lib/constants'
+import {
+  AMBIENT_LAYER_DRAG_TYPE,
+  moveItemId,
+  reorderItemIds,
+  type DropPosition,
+} from '@/lib/reorderItems'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import type { Campaign, Climate } from '@/lib/types'
 
@@ -21,7 +27,18 @@ interface AmbientLayerListProps {
 
 export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): React.JSX.Element {
   const createAmbientLayer = useCampaignStore((s) => s.createAmbientLayer)
+  const reorderAmbientLayers = useCampaignStore((s) => s.reorderAmbientLayers)
   const [isDragOver, setIsDragOver] = useState(false)
+  const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{
+    layerId: string
+    position: DropPosition
+  } | null>(null)
+  const pendingKeyboardFocusRef = useRef<{
+    layerId: string
+    orderFingerprint: string
+  } | null>(null)
+  const gripRefs = useRef(new Map<string, HTMLButtonElement>())
 
   const layers = [...(climate.ambientLayers ?? [])].sort((a, b) => a.order - b.order)
   const atLimit = layers.length >= AMBIENT_DEFAULTS.maxLayers
@@ -29,6 +46,43 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
     .filter((cl) => cl.id !== climate.id)
     .sort((a, b) => a.order - b.order)
     .map((cl) => ({ id: cl.id, name: cl.name }))
+
+  useLayoutEffect(() => {
+    const pendingKeyboardFocus = pendingKeyboardFocusRef.current
+    if (!pendingKeyboardFocus) return
+    const orderFingerprint = layers.map((layer) => layer.id).join(',')
+    if (orderFingerprint !== pendingKeyboardFocus.orderFingerprint) return
+    gripRefs.current.get(pendingKeyboardFocus.layerId)?.focus({ preventScroll: true })
+    pendingKeyboardFocusRef.current = null
+  }, [layers])
+
+  function clearDragState(): void {
+    setDraggedLayerId(null)
+    setDropTarget(null)
+  }
+
+  function handleReorderDrop(layerId: string, position: DropPosition): void {
+    if (!draggedLayerId) {
+      clearDragState()
+      return
+    }
+
+    const currentIds = layers.map((layer) => layer.id)
+    const reorderedIds = reorderItemIds(currentIds, draggedLayerId, layerId, position)
+    clearDragState()
+    if (reorderedIds.some((id, index) => id !== currentIds[index])) {
+      reorderAmbientLayers(campaign.id, climate.id, reorderedIds)
+    }
+  }
+
+  function handleKeyboardMove(layerId: string, offset: -1 | 1): void {
+    const currentIds = layers.map((layer) => layer.id)
+    const reorderedIds = moveItemId(currentIds, layerId, offset)
+    if (reorderedIds.some((id, index) => id !== currentIds[index])) {
+      pendingKeyboardFocusRef.current = { layerId, orderFingerprint: reorderedIds.join(',') }
+      reorderAmbientLayers(campaign.id, climate.id, reorderedIds)
+    }
+  }
 
   function handleAddLayer(): void {
     if (!createAmbientLayer(campaign.id, climate.id, 'New Layer')) {
@@ -75,6 +129,7 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
   }
 
   function handleDragOver(e: React.DragEvent): void {
+    if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
     e.preventDefault()
     e.dataTransfer.dropEffect = 'copy'
     setIsDragOver(true)
@@ -88,6 +143,7 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
   }
 
   function handleDrop(e: React.DragEvent): void {
+    if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
     e.preventDefault()
     setIsDragOver(false)
     void handleDropFiles(Array.from(e.dataTransfer.files))
@@ -132,7 +188,15 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
             </p>
           </div>
         ) : (
-          <div className="flex flex-col gap-1.5">
+          <div
+            className="flex flex-col gap-1.5"
+            onDragLeave={(event) => {
+              if (!event.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropTarget(null)
+              }
+            }}
+          >
             {layers.map((layer) => (
               <AmbientLayerRow
                 key={layer.id}
@@ -141,6 +205,44 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
                 climateId={climate.id}
                 climateColor={climate.color}
                 copyTargets={copyTargets}
+                gripRef={(element) => {
+                  if (element) gripRefs.current.set(layer.id, element)
+                  else gripRefs.current.delete(layer.id)
+                }}
+                isDragging={draggedLayerId === layer.id}
+                dropPosition={dropTarget?.layerId === layer.id ? dropTarget.position : null}
+                onDragStart={(event) => {
+                  event.stopPropagation()
+                  event.dataTransfer.effectAllowed = 'move'
+                  event.dataTransfer.setData(AMBIENT_LAYER_DRAG_TYPE, layer.id)
+                  const row = event.currentTarget.closest('[data-ambient-layer-row]')
+                  if (row) {
+                    event.dataTransfer.setDragImage(row, 20, 24)
+                  }
+                  setDraggedLayerId(layer.id)
+                }}
+                onDragEnd={clearDragState}
+                onDragOver={(event) => {
+                  if (!event.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  event.dataTransfer.dropEffect = 'move'
+                  const bounds = event.currentTarget.getBoundingClientRect()
+                  const position =
+                    event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after'
+                  setDropTarget({ layerId: layer.id, position })
+                }}
+                onDrop={(event) => {
+                  if (!event.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const bounds = event.currentTarget.getBoundingClientRect()
+                  const position =
+                    event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after'
+                  handleReorderDrop(layer.id, position)
+                }}
+                onMoveUp={() => handleKeyboardMove(layer.id, -1)}
+                onMoveDown={() => handleKeyboardMove(layer.id, 1)}
               />
             ))}
           </div>

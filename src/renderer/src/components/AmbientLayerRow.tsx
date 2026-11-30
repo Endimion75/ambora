@@ -29,6 +29,7 @@ import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import { useInlineEdit } from '@/hooks/useInlineEdit'
 import { ACCEPTED_AUDIO, AMBIENT_DEFAULTS } from '@/lib/constants'
 import { parseDelaySec } from '@/lib/parseDelaySec'
+import { AMBIENT_LAYER_DRAG_TYPE, type DropPosition } from '@/lib/reorderItems'
 import { cn, formatDuration } from '@/lib/utils'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import type { AmbientClip, AmbientClipOrder, AmbientLayer, AmbientMode } from '@/lib/types'
@@ -65,6 +66,15 @@ interface AmbientLayerRowProps {
   climateColor: string
   /** Other climates in this campaign, for the "Copy to…" action. */
   copyTargets: { id: string; name: string }[]
+  gripRef: React.Ref<HTMLButtonElement>
+  isDragging: boolean
+  dropPosition: DropPosition | null
+  onDragStart: (event: React.DragEvent<HTMLButtonElement>) => void
+  onDragEnd: () => void
+  onDragOver: (event: React.DragEvent<HTMLDivElement>) => void
+  onDrop: (event: React.DragEvent<HTMLDivElement>) => void
+  onMoveUp: () => void
+  onMoveDown: () => void
 }
 
 export function AmbientLayerRow({
@@ -73,6 +83,15 @@ export function AmbientLayerRow({
   climateId,
   climateColor,
   copyTargets,
+  gripRef,
+  isDragging,
+  dropPosition,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDrop,
+  onMoveUp,
+  onMoveDown,
 }: AmbientLayerRowProps): React.JSX.Element {
   const { updateAmbientLayer, deleteAmbientLayer, addAmbientClips, removeAmbientClip } =
     useCampaignStore()
@@ -162,6 +181,7 @@ export function AmbientLayerRow({
   }
 
   function handleDrop(e: React.DragEvent): void {
+    if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
     e.preventDefault()
     e.stopPropagation()
     setIsDragOver(false)
@@ -225,10 +245,45 @@ export function AmbientLayerRow({
   )
 
   return (
-    <div className="rounded-md border border-border-subtle bg-surface-1">
+    <div
+      data-ambient-layer-row
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      className={cn(
+        'rounded-md border border-border-subtle bg-surface-1',
+        isDragging && 'opacity-40',
+      )}
+      style={{
+        boxShadow:
+          dropPosition === 'before'
+            ? 'inset 0 2px 0 var(--color-accent)'
+            : dropPosition === 'after'
+              ? 'inset 0 -2px 0 var(--color-accent)'
+              : undefined,
+      }}
+    >
       {/* Collapsed row — everything needed to judge a layer at a glance */}
       <div className="flex h-12 min-w-0 items-center gap-2 px-2">
-        <GripVertical className="size-3.5 shrink-0 text-text-tertiary" />
+        <button
+          ref={gripRef}
+          type="button"
+          draggable
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+          className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-text-tertiary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
+          aria-label={`Reorder ${layer.name}. Use up and down arrow keys to move it.`}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              onMoveUp()
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              onMoveDown()
+            }
+          }}
+        >
+          <GripVertical className="size-3.5" />
+        </button>
 
         <TooltipProvider>
           <Tooltip>
@@ -508,6 +563,7 @@ export function AmbientLayerRow({
 
             <div
               onDragOver={(e) => {
+                if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
                 e.preventDefault()
                 e.stopPropagation()
                 e.dataTransfer.dropEffect = 'copy'
