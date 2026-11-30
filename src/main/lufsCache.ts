@@ -1,10 +1,42 @@
 import { loadLufsCache, saveLufsCache } from './data'
 import { analyzeLufs, cancelLufs } from './lufsAnalyze'
 import { fingerprintAudioFile } from './lufsFingerprint'
+import { validateLocalAudioPath } from './localAudioPath'
 import type { LufsAnalyzeResult } from '../shared/audioTools'
 import { stat } from 'node:fs/promises'
 
 const SAVE_DEBOUNCE_MS = 2000
+
+/**
+ * Maximum accepted request ID length (UUIDs are 36 chars; 128 allows human-
+ * readable test/caller IDs while rejecting oversized IPC strings).
+ */
+export const MAX_LUFS_REQUEST_ID_LENGTH = 128
+
+/**
+ * Full-lifecycle concurrency bound covering `stat`, fingerprinting, and FFmpeg
+ * analysis (aligned with 1 active worker + 16 pending analysis slots).
+ *
+ * Note: Node.js/libuv filesystem syscalls (`stat`, file reads) on disconnected
+ * or unresponsive mapped drives cannot be forcibly aborted by a JS timeout or
+ * cancellation flag. Holding the admission slot until the underlying I/O call
+ * settles prevents unbounded libuv threadpool exhaustion under retry floods.
+ */
+export const MAX_INFLIGHT_LUFS_REQUESTS = 17
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1f]/
+
+export interface LufsCacheRuntimeConfig {
+  maxInFlight: number
+}
+
+const DEFAULT_CONFIG: LufsCacheRuntimeConfig = {
+  maxInFlight: MAX_INFLIGHT_LUFS_REQUESTS,
+}
+
+let runtimeConfig: LufsCacheRuntimeConfig = { ...DEFAULT_CONFIG }
+
 interface PathFingerprint {
   fingerprint: string
   size: number
@@ -19,6 +51,14 @@ const inFlightRequestIds = new Set<string>()
 let cache: Map<string, number> | null = null
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let dirty = false
+
+function validateLufsRequestId(requestId: unknown): string | null {
+  if (typeof requestId !== 'string') return null
+  if (requestId.trim().length === 0) return null
+  if (requestId.length > MAX_LUFS_REQUEST_ID_LENGTH) return null
+  if (CONTROL_CHAR_RE.test(requestId)) return null
+  return requestId
+}
 
 function getCache(): Map<string, number> {
   if (cache) return cache
@@ -53,6 +93,9 @@ function scheduleSave(): void {
 
 async function fingerprintForPath(filePath: string): Promise<string> {
   const fileStat = await stat(filePath)
+  if (!fileStat.isFile()) {
+    throw new Error('Audio path is not a regular file')
+  }
   const existing = pathFingerprintCache.get(filePath)
   if (
     existing &&
@@ -80,10 +123,29 @@ async function fingerprintForPath(filePath: string): Promise<string> {
  * access and the persistent, content-addressed cache in the same owner.
  */
 export async function getLufs(filePath: string, requestId: string): Promise<LufsAnalyzeResult> {
-  inFlightRequestIds.add(requestId)
+  const validatedRequestId = validateLufsRequestId(requestId)
+  if (!validatedRequestId) {
+    return { ok: false, reason: 'Invalid loudness request id' }
+  }
+
+  const validated = validateLocalAudioPath(filePath)
+  if (!validated.ok) {
+    return { ok: false, reason: validated.reason }
+  }
+
+  if (inFlightRequestIds.has(validatedRequestId)) {
+    return { ok: false, reason: 'Duplicate active loudness request id' }
+  }
+
+  if (inFlightRequestIds.size >= runtimeConfig.maxInFlight) {
+    return { ok: false, reason: 'Too many loudness analysis requests in flight' }
+  }
+
+  const targetPath = validated.filePath
+  inFlightRequestIds.add(validatedRequestId)
   try {
-    const fingerprint = await fingerprintForPath(filePath)
-    if (cancelledRequestIds.has(requestId)) {
+    const fingerprint = await fingerprintForPath(targetPath)
+    if (cancelledRequestIds.has(validatedRequestId)) {
       return { ok: false, reason: 'cancelled', cancelled: true }
     }
 
@@ -94,18 +156,22 @@ export async function getLufs(filePath: string, requestId: string): Promise<Lufs
     // starting another. Sharing the subprocess here therefore brings little
     // benefit, but it can make a new request inherit a just-cancelled owner's
     // result during a rapid A → B → A switch.
-    const result = await analyzeLufs(filePath, requestId)
-    if (cancelledRequestIds.has(requestId)) {
+    const result = await analyzeLufs(targetPath, validatedRequestId)
+    if (cancelledRequestIds.has(validatedRequestId)) {
       return { ok: false, reason: 'cancelled', cancelled: true }
     }
-    if (result.ok && !cancelledRequestIds.has(requestId)) {
+    if (
+      result.ok &&
+      Number.isFinite(result.integratedLufs) &&
+      !cancelledRequestIds.has(validatedRequestId)
+    ) {
       getCache().set(fingerprint, result.integratedLufs)
       dirty = true
       scheduleSave()
     }
     return result
   } catch (error) {
-    if (cancelledRequestIds.has(requestId)) {
+    if (cancelledRequestIds.has(validatedRequestId)) {
       return { ok: false, reason: 'cancelled', cancelled: true }
     }
     return {
@@ -113,15 +179,16 @@ export async function getLufs(filePath: string, requestId: string): Promise<Lufs
       reason: error instanceof Error ? error.message : 'Could not fingerprint audio file',
     }
   } finally {
-    cancelledRequestIds.delete(requestId)
-    inFlightRequestIds.delete(requestId)
+    cancelledRequestIds.delete(validatedRequestId)
+    inFlightRequestIds.delete(validatedRequestId)
   }
 }
 
 export function cancelLufsRequest(requestId: string): void {
-  if (!inFlightRequestIds.has(requestId)) return
-  cancelledRequestIds.add(requestId)
-  cancelLufs(requestId)
+  const validatedRequestId = validateLufsRequestId(requestId)
+  if (!validatedRequestId || !inFlightRequestIds.has(validatedRequestId)) return
+  cancelledRequestIds.add(validatedRequestId)
+  cancelLufs(validatedRequestId)
 }
 
 export function flushLufsCache(): void {
@@ -130,6 +197,11 @@ export function flushLufsCache(): void {
     saveTimer = null
   }
   persist()
+}
+
+/** Test helper — override full-lifecycle admission limits for unit tests. */
+export function __setLufsCacheConfigForTests(overrides?: Partial<LufsCacheRuntimeConfig>): void {
+  runtimeConfig = overrides ? { ...DEFAULT_CONFIG, ...overrides } : { ...DEFAULT_CONFIG }
 }
 
 /** Test helper to avoid retaining session state across isolated tests. */
@@ -141,4 +213,5 @@ export function __resetLufsCacheForTests(): void {
   pathFingerprintCache.clear()
   cancelledRequestIds.clear()
   inFlightRequestIds.clear()
+  runtimeConfig = { ...DEFAULT_CONFIG }
 }

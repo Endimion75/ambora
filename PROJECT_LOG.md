@@ -65,7 +65,10 @@
    - Assign distinct `appId`, `productName`, executable/installer names, updater cache namespace, and `publish` target in `electron-builder.yml` (and review `package.json` `name`) before running `npm run dist` or installing any custom build alongside production Ambora.
 3. **Deferred Improvement — Startup Error Dialog**:
    - Currently, if dev profile isolation fails before `ready`, the process logs to `stderr` and exits fail-closed via `app.exit(1)` with no GUI dialog. Adding a safe user-visible startup error dialog is deferred as a follow-up improvement.
-4. **Maintenance Backlog (Separate from Task 001 / 001-B)**:
+4. **High-Priority Functionality Backlog — Portable Campaign Backup & Restoration (Including Local Audio Assets)**:
+   - Confirmed against baseline `src/renderer/src/lib/campaignExport.ts` and `tests/unit/campaignExport.test.ts` that existing `.ambora` campaign export/import preserves campaign configuration (titles, playlists, settings) while intentionally excluding local audio files and machine-specific file paths.
+   - Add a future portable campaign backup and restoration workflow capable of bundling and restoring local audio assets alongside campaign configuration (deferred from security maintenance; out of scope for Task 002-D2-B-R1).
+5. **Maintenance Backlog (Separate from Task 001 / 001-B)**:
    - **`npm run start` (`electron-vite preview`) mismatch**: `src/main/server.ts` only mounts `/desktop` when `!is.dev` (`app.isPackaged`), whereas `src/main/index.ts` loads `http://localhost:<port>/desktop/` whenever `ELECTRON_RENDERER_URL` is unset.
    - **Dependency vulnerabilities**: Audit and remediate npm/Electron dependency advisories in a dedicated dependency maintenance task.
    - **Disabled renderer sandbox**: `BrowserWindow` currently sets `webPreferences.sandbox: false` in `src/main/index.ts`.
@@ -401,6 +404,71 @@ Remaining limitations:
   - **Packaged runtime testing**: Packaged production builds (`http://localhost:<port>/desktop/` origin and `/desktop` route restriction) have not yet been smoke-tested on Electron `45.5.0`.
   - **Untested live negative capture scenarios**: Negative display-media scenarios (such as a live cross-origin iframe `getDisplayMedia()` attempt, mid-enumeration frame destruction/navigation, or empty/failing `desktopCapturer.getSources()`) are verified via unit tests but have not been exercised in the live Electron runtime.
   - **Pending Stage 3 tasks**: IPC validation and WebSocket hardening remain deferred to their respective tasks.
+
+### Task 002-D2-A & 002-D2-B — IPC Sender Validation & Local Audio / FFmpeg Hardening (2026-11-30)
+
+- **Scope & decisions (following Task 002-D2-A investigation and Development Lesson 001)**:
+  - **IPC sender validation (`src/main/windowSecurity.ts`, `src/main/index.ts`, `src/main/autoUpdate.ts`)**:
+    - Protected all **16** `ipcMain` channels (11 `handle`, 5 `on`, including `update:get-status` and `update:install` in `autoUpdate.ts`) using `createTrustedIpcEventGuard()`, `registerGuardedIpcHandle()`, and `registerGuardedIpcOn()`, reusing `windowSecurity.ts`'s `getTrustedDesktopWebContents()`, `getValidatedTrustedMainFrame()`, `parseStrictHttpOrigin()`, and `isAllowedDesktopNavigationUrl()` with zero duplicated origin/route logic.
+    - Requires the current trusted desktop `WebContents`, a live non-detached `event.senderFrame` identical to the desktop main frame, exact trusted origin, and packaged `/desktop` route compliance; fails closed on any Electron object-access exception. Unauthorized `invoke` calls reject safely; unauthorized `send` events are ignored without side effects; `initAutoUpdate()` defaults its IPC guard to fail-closed (`() => false`).
+  - **Shared local audio path & MIME source of truth (`src/main/localAudioPath.ts`, `src/main/localAudioProtocol.ts`)**:
+    - Consolidated supported audio extensions (`.mp3`, `.wav`, `.ogg`, `.oga`, `.opus`, `.flac`, `.m4a`, `.aac`, `.mp4`, `.webm`) and MIME mappings into `SUPPORTED_AUDIO_MIME_BY_EXTENSION` / `SUPPORTED_AUDIO_EXTENSIONS` / `audioMimeForPath()` (re-exported by `localAudioProtocol.ts`).
+    - Added platform-aware `validateLocalAudioPath()` applied to `audio:register-path`, `audio:probe-file`, and `audio:get-lufs` before any filesystem access or FFmpeg spawn: preserves ordinary internal/external/mapped drive paths, spaces, Unicode filenames, case-insensitive extensions, user-managed links, and graceful missing-file handling for disconnected drives; rejects non-strings, empty/relative paths, NUL/control chars, FFmpeg protocol URIs, direct UNC network paths (`\\host\share`, `//host/share`), Windows device namespaces (`\\.\`, `\\?\`), Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1–9`, `LPT1–9`), NTFS Alternate Data Stream (`:`) syntax, trailing dots/spaces on Windows, and unsupported extensions.
+    - `audio:register-path` validates without requiring file existence at registration time and stores normalized canonical paths; `localAudioProtocol.ts`, `audioProbe.ts`, and `lufsCache.ts` all enforce regular-file (`isFile()`) checks before serving, fingerprinting, or analysing.
+  - **FFmpeg security & resource bounds (`src/main/ffmpegPaths.ts`, `src/main/audioProbe.ts`, `src/main/lufsAnalyze.ts`, `src/main/lufsCache.ts`)**:
+    - **Verified FFmpeg binary**: Inspected installed `node_modules/ffmpeg-static/ffmpeg.exe` (`6.1.1-essentials_build-www.gyan.dev`), confirmed default support for network/indirect input protocols (`http`, `https`, `ftp`, `hls`, `concat`, `crypto`, `pipe`, `subfile`, etc.) and verified empirically against temporary synthetic fixtures across all 10 supported audio extensions (plus MP3 with attached JPEG cover art) that `-protocol_whitelist file` and `-format_whitelist mp3,wav,ogg,flac,mov,aac,matroska` pass both probe and `ebur128` LUFS analysis while blocking disguised HLS `.m3u8` playlists, disguised `ffconcat` scripts, and direct `http://` URLs.
+    - Enforced fixed subprocess args with no shell execution (`stdio: ['ignore', 'ignore', 'pipe']`), regular-file `stat().isFile()` checks before spawning, reliable `SIGTERM` → `SIGKILL` (2s escalation) cleanup, and justified RPG-workload limits:
+      - `audioProbe.ts`: 15s header-probe timeout, max 4 concurrent probes, max 256 pending queue items (accommodating bulk RPG folder imports), 256 KiB head stderr cap.
+      - `lufsAnalyze.ts`: single-worker concurrency preserved, 90s timeout (generous for 180s high-bitrate FLAC/WAV on slow external drives), max 16 pending items, 1 MiB **rolling-tail** stderr cap (bounds memory while preserving the trailing `ebur128` `Summary:` block).
+    - `lufsCache.ts` validates paths and `isFile()` before fingerprinting/analysis and only caches finite `ok: true` results (never caching timeouts, rejected jobs, cancelled work, or malformed output).
+    - Fixed `ffmpegPaths.ts` to guard `process.resourcesPath` when absent in non-Electron Node/Vitest environments.
+  - **Renderer caller resilience**: Guarded `getLocalFileDuration()` (`src/renderer/src/lib/utils.ts`) and `probeLocalTrack()` (`src/renderer/src/audio/probeTrack.ts`) against rejected IPC promises so one rejected path never aborts multi-file imports or produces unhandled exceptions.
+- **Automated verification (Task 002-D2-B)**:
+  - Added `tests/unit/ipcSecurity.test.ts` (11 tests covering IPC sender/frame guards, Windows & POSIX path validation, FFmpeg args/bounds/timeouts/queue/cancellation, real installed `ffmpeg-static` binary tests on temporary synthetic fixtures + disguised playlists, and renderer caller resilience), expanded `tests/unit/autoUpdate.test.ts` (+1 unauthorized-sender test), `tests/unit/lufsCacheService.test.ts` (+2 unsafe-path/non-file/non-cached-failure tests), and `tests/unit/startupBootstrap.test.ts` (all 14 main IPC channels guarded + `initAutoUpdate` guard injection).
+  - `npm run test`: **37 files, 357 passed** (including real `ffmpeg-static` fixture verification).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** repository-wide, and **0 total warnings** on all 13 touched main and test files.
+  - `npm run build`: **Pass** (`out/main/index.js` `83.28 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only the pre-existing `youtube-api.ts` chunk warning).
+  - Compiled `out/main/index.js` verified: contains `createTrustedIpcEventGuard`, `validateLocalAudioPath`, `-protocol_whitelist`, `-format_whitelist`; zero `openExternal` or temporary diagnostic strings.
+- **Residual limitations & deferred scope**:
+  - **Extension validation boundary**: Extension checks prevent accidental/abusive exposure of non-audio files but do **not** establish file-content authenticity or user authorisation.
+  - **Mapped drives & filesystem links**: Mapped drive letters (e.g. `Z:\`) and user-created symlinks/junctions may still resolve to network-backed storage at the OS layer; direct UNC shares (`\\server\share`) are rejected by default (users on NAS storage can map a drive letter).
+  - **Trusted-renderer compromise**: IPC sender validation stops untrusted frames/secondary windows, not compromised JavaScript executing inside the trusted desktop main frame.
+  - **Deferred to Task 002-D2-C**: Argument/resource validation for campaign persistence (`data:save-campaigns`), campaign import/export, `Collect Media` source/destination checks, YouTube oEmbed metadata (`youtube:get-title`), and remote state IPC (`remote:state-update`, `remote:full-state`).
+  - **Owner runtime verification needed**: Test local MP3/WAV/OGG/FLAC import (drag-drop & picker), playback, ambient, soundboard, LUFS analysis + rapid track-switch cancellation, `Collect Media`, campaign export/import, YouTube playback + AGC, desktop browser remote sync, and DevTools negative probes (`registerAudioPath('C:\\Windows\\win.ini')`, `probeAudioFile('https://example.com/a.mp3')`, `probeAudioFile('\\\\evil\\share\\a.mp3')`).
+
+### Task 002-D2-B-R1 — Independent Review Corrections & Runtime Acceptance (2026-11-30)
+
+- **Owner runtime acceptance (PASSED)**:
+  - All **10 functional runtime checks** passed in the isolated development profile, including local audio import, playback, ambient, soundboard, LUFS analysis and cancellation, YouTube playback and AGC, desktop browser remote sync, campaign export/import, and **`Collect Media`** (successfully copied **32 files / ~55 MB**).
+  - All **3 negative security probes** were rejected as expected: unsupported file extension, remote URL, and relative path.
+  - **Campaign export/import baseline verification**: Verified against baseline `src/renderer/src/lib/campaignExport.ts` and `tests/unit/campaignExport.test.ts` that `.ambora` export/import intentionally preserves campaign configuration while excluding local audio files and machine-specific paths; recorded a **high-priority functionality backlog item** (Outstanding Tasks item 4) for portable campaign backup and restoration including local audio assets.
+- **Independent ChatGPT source-code review corrections implemented**:
+  1. **Subprocess lifecycle robustness (`src/main/audioProbe.ts`, `src/main/lufsAnalyze.ts`)**:
+     - Distinguished confirmed spawn failures (`!spawned` before `'spawn'` / numeric `child.pid`) from post-spawn `'error'` events and kill failures; stopped treating arbitrary child-process `'error'` events as proof of process termination.
+     - Preserved `SIGTERM` → 2s `SIGKILL` termination escalation and added a bounded termination confirmation deadline (`2s` after `SIGKILL`) so callers never wait indefinitely and never experience duplicate settlement.
+     - Kept occupied subprocess capacity (`activeProbes` in `audioProbe.ts`, single worker `active` in `lufsAnalyze.ts`) held until `'close'` confirms process termination (or confirmed spawn failure), preventing unbounded replacement subprocesses when termination cannot be confirmed.
+     - Guarded signal delivery (`safeSignalChild` / `safeSignalJobChild`) so already-exited/closed children are never signalled.
+  2. **Complete LUFS resource bounds (`src/main/lufsCache.ts`)**:
+     - Applied bounded admission (`MAX_INFLIGHT_LUFS_REQUESTS = 17`: 1 active + 16 pending) across the **entire** `getLufs()` request lifecycle, including pre-FFmpeg `stat()` and fingerprinting.
+     - Added strict `requestId` validation (`validateLufsRequestId`: non-empty string, max 128 chars, no ASCII control characters `\x00–\x1f`) and rejected duplicate active `requestId`s safely without disturbing the existing in-flight request.
+     - Ensured admission slots and request tracking are released cleanly on completion, rejection, and cancellation; documented that JavaScript timeouts/cancellations cannot forcibly cancel an in-flight OS/libuv filesystem syscall on disconnected or unresponsive mapped drives (holding the admission slot until I/O settles bounds threadpool exposure without claiming OS-level cancellation).
+  3. **Complete Windows filename validation (`src/main/localAudioPath.ts`)**:
+     - Extended `WINDOWS_RESERVED_DEVICE_RE` to include `COM0`/`LPT0` and superscript digits (`COM¹`/`COM²`/`COM³`, `LPT¹`/`LPT²`/`LPT³`) per Microsoft's documented Windows file-naming rules.
+     - Rejected prohibited Windows filename characters (`< > : " | ? *`) and trailing dots or spaces across **all** path components (both directory segments and the final filename), while preserving Unicode names, internal spaces, ordinary absolute paths, and all 10 supported audio extensions.
+  4. **Test fixture subprocess timeout (`tests/unit/ipcSecurity.test.ts`)**:
+     - Added an explicit `15_000 ms` subprocess timeout to synchronous FFmpeg fixture generation (`execFileSync`) while retaining FFmpeg protocol (`file`) and format (`mp3,wav,ogg,flac,mov,aac,matroska`) whitelists and justified RPG-workload limits.
+- **Automated verification (Task 002-D2-B-R1)**:
+  - Expanded `tests/unit/ipcSecurity.test.ts` (12 tests: Windows reserved superscripts/zero-indexed COM/LPT, prohibited chars, trailing dots/spaces in directory components, spawn failure vs post-spawn kill/error, unconfirmed termination holding capacity until delayed `'close'`, never signalling exited children, `15s` fixture timeout) and `tests/unit/lufsCacheService.test.ts` (11 tests: malformed/overlong/control-char/duplicate active `requestId` rejection, full-lifecycle pre-FFmpeg admission bounds and slot recovery).
+  - `npm run test`: **37 files, 360 passed** (including real `ffmpeg-static` `6.1.1` synthetic fixture tests).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** repository-wide, and **0 total warnings** on all 6 R1-modified files.
+  - `npm run build`: **Pass** (`out/main/index.js` `89.76 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only the pre-existing `youtube-api.ts` chunk warning).
+- **Remaining limitations**:
+  - **OS-level filesystem I/O cancellation**: Neither Node.js/libuv nor JavaScript timeouts can forcibly interrupt a blocked `stat()` or file read on a disconnected or unresponsive mapped network drive; bounded admission caps concurrent exposure until the OS syscall eventually settles.
+  - **Unconfirmed subprocess termination**: If an OS refuses or delays child-process termination after `SIGKILL`, the caller fails safely at the confirmation deadline while the subprocess slot remains occupied until `'close'` arrives (preventing zombie accumulation at the cost of reduced capacity until OS cleanup).
+  - **Extension validation & mapped drives**: Extension validation does not verify file-content authenticity or user authorisation, and mapped drive letters or symlinks may still resolve to network-backed storage at the OS layer.
+  - **Trusted-renderer compromise & deferred items**: IPC sender validation does not defend against compromised code inside the trusted desktop main frame; campaign persistence/import-export/`Collect Media`/YouTube oEmbed/remote IPC argument validation remains deferred to Task 002-D2-C, and WebSocket `Origin` validation remains tracked separately.
 
 ## Development Lesson 001 - Validate Before Implementing
 

@@ -7,15 +7,20 @@ const {
   events,
   pathStore,
   browserWindowOptions,
+  ipcHandleMap,
+  ipcOnMap,
   mockApp,
   mockProtocol,
   mockStartServer,
   mockShellOpenExternal,
   mockSetMainWindow,
+  mockInitAutoUpdate,
 } = vi.hoisted(() => {
   const events: string[] = []
   const pathStore = new Map<string, string>()
   const browserWindowOptions: Array<Record<string, unknown>> = []
+  const ipcHandleMap = new Map<string, (...args: unknown[]) => unknown>()
+  const ipcOnMap = new Map<string, (...args: unknown[]) => void>()
 
   const mockApp = {
     isPackaged: false,
@@ -66,16 +71,20 @@ const {
   const mockSetMainWindow = vi.fn(() => {
     events.push('setMainWindow')
   })
+  const mockInitAutoUpdate = vi.fn()
 
   return {
     events,
     pathStore,
     browserWindowOptions,
+    ipcHandleMap,
+    ipcOnMap,
     mockApp,
     mockProtocol,
     mockStartServer,
     mockShellOpenExternal,
     mockSetMainWindow,
+    mockInitAutoUpdate,
   }
 })
 
@@ -106,7 +115,14 @@ vi.mock('electron', () => ({
     })
     isDestroyed = vi.fn(() => false)
   },
-  ipcMain: { handle: vi.fn(), on: vi.fn() },
+  ipcMain: {
+    handle: vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+      ipcHandleMap.set(channel, handler)
+    }),
+    on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
+      ipcOnMap.set(channel, listener)
+    }),
+  },
   net: { fetch: vi.fn() },
   dialog: { showErrorBox: vi.fn(), showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
   desktopCapturer: { getSources: vi.fn() },
@@ -151,7 +167,7 @@ vi.mock('../../src/main/server', () => ({
 }))
 
 vi.mock('../../src/main/autoUpdate', () => ({
-  initAutoUpdate: vi.fn(),
+  initAutoUpdate: mockInitAutoUpdate,
 }))
 
 vi.mock('../../src/main/lufsCache', () => ({
@@ -179,6 +195,8 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     vi.resetModules()
     events.length = 0
     browserWindowOptions.length = 0
+    ipcHandleMap.clear()
+    ipcOnMap.clear()
 
     tempRoot = mkdtempSync(join(tmpdir(), 'ambora-bootstrap-test-'))
     fakeAppData = join(tempRoot, 'AppData')
@@ -317,5 +335,37 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     expect(loadUrlIdx).toBeGreaterThan(navIdx)
     expect(loadUrlIdx).toBeGreaterThan(redirectIdx)
     expect(loadUrlIdx).toBeGreaterThan(setMainWinIdx)
+
+    // Verify all 14 main IPC channels are registered and guarded against
+    // unauthorized senders, and that initAutoUpdate receives the IPC guard.
+    const expectedHandles = [
+      'data:get-campaigns',
+      'server:get-info',
+      'audio:register-path',
+      'audio:get-lufs',
+      'audio:probe-file',
+      'app:get-version',
+      'campaign:export',
+      'campaign:import',
+      'campaign:collect-media',
+      'youtube:get-title',
+    ]
+    const expectedOns = [
+      'data:save-campaigns',
+      'remote:state-update',
+      'remote:full-state',
+      'audio:cancel-lufs',
+    ]
+    expect([...ipcHandleMap.keys()].sort()).toEqual(expectedHandles.sort())
+    expect([...ipcOnMap.keys()].sort()).toEqual(expectedOns.sort())
+
+    const untrustedEvent = { sender: {}, senderFrame: null }
+    for (const channel of expectedHandles) {
+      expect(() => ipcHandleMap.get(channel)?.(untrustedEvent)).toThrow(/Unauthorized IPC invoke/)
+    }
+    for (const channel of expectedOns) {
+      expect(() => ipcOnMap.get(channel)?.(untrustedEvent)).not.toThrow()
+    }
+    expect(mockInitAutoUpdate).toHaveBeenCalledWith(expect.any(Function), expect.any(Function))
   })
 })

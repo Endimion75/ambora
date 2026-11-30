@@ -1,7 +1,9 @@
 import { createReadStream, statSync } from 'node:fs'
-import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { tokenFromLocalAudioUrl } from '../shared/localAudioUrl'
+import { audioMimeForPath } from './localAudioPath'
+
+export { audioMimeForPath }
 
 const ALLOWED_METHODS = 'GET, HEAD, OPTIONS'
 const EXPOSED_CORS_HEADERS = 'Accept-Ranges, Content-Range, Content-Length, Content-Type'
@@ -88,34 +90,6 @@ export function resolveDesktopRendererTarget(options: {
   return {
     url,
     origin: `http://localhost:${options.serverPort}`,
-  }
-}
-
-/**
- * Map a file extension to a media MIME type so the renderer's <audio>
- * element / FFmpeg demuxer gets an accurate content type.
- */
-export function audioMimeForPath(filePath: string): string {
-  switch (extname(filePath).toLowerCase()) {
-    case '.mp3':
-      return 'audio/mpeg'
-    case '.m4a':
-    case '.aac':
-    case '.mp4':
-      return 'audio/mp4'
-    case '.flac':
-      return 'audio/flac'
-    case '.ogg':
-    case '.oga':
-      return 'audio/ogg'
-    case '.opus':
-      return 'audio/opus'
-    case '.wav':
-      return 'audio/wav'
-    case '.webm':
-      return 'audio/webm'
-    default:
-      return 'application/octet-stream'
   }
 }
 

@@ -64,9 +64,16 @@ export async function probeLocalTrack(filePath: string): Promise<ProbeResult> {
   if (!filePath) {
     return { ok: false, reason: 'This clip has no audio file yet — re-add it after importing' }
   }
-  const result = await window.api.probeAudioFile(filePath)
-  if (result.ok) return { ok: true }
-  return { ok: false, reason: result.reason }
+  try {
+    const result = await window.api.probeAudioFile(filePath)
+    if (result.ok) return { ok: true }
+    return { ok: false, reason: result.reason }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error ? error.message : 'Could not probe audio file',
+    }
+  }
 }
 
 export async function probeSoundboardTrack(filePath: string): Promise<ProbeResult> {

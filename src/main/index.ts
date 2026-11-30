@@ -29,11 +29,16 @@ import {
 import { cancelLufsRequest, flushLufsCache, getLufs } from './lufsCache'
 import { probeAudioFile } from './audioProbe'
 import { createLocalAudioProtocolHandler, resolveDesktopRendererTarget } from './localAudioProtocol'
+import { validateLocalAudioPath } from './localAudioPath'
 import {
   assertAllowedProgrammaticLoadUrl,
   attachWindowSecurityGuards,
+  createTrustedIpcEventGuard,
+  registerGuardedIpcHandle,
+  registerGuardedIpcOn,
   registerSessionSecurityHandlers,
   type DesktopNavigationPolicy,
+  type TrustedIpcEventGuard,
 } from './windowSecurity'
 import { collectCampaignMedia } from './collectCampaignMedia'
 import { initAutoUpdate } from './autoUpdate'
@@ -96,16 +101,24 @@ function openMainWindow(rendererUrl: string, navPolicy: DesktopNavigationPolicy)
   win.loadURL(validatedUrl)
 }
 
-function registerIpcHandlers(serverInfo: StartedServerInfo): void {
-  ipcMain.handle('data:get-campaigns', () => {
+function registerIpcHandlers(
+  serverInfo: StartedServerInfo,
+  isTrustedIpc: TrustedIpcEventGuard,
+): void {
+  registerGuardedIpcHandle(ipcMain, 'data:get-campaigns', isTrustedIpc, () => {
     return loadCampaigns() // LoadCampaignsResult
   })
 
-  ipcMain.on('data:save-campaigns', (_event, campaigns) => {
-    saveCampaigns(campaigns)
-  })
+  registerGuardedIpcOn(
+    ipcMain,
+    'data:save-campaigns',
+    isTrustedIpc,
+    (_event, campaigns: Campaign[]) => {
+      saveCampaigns(campaigns)
+    },
+  )
 
-  ipcMain.handle('server:get-info', () => {
+  registerGuardedIpcHandle(ipcMain, 'server:get-info', isTrustedIpc, () => {
     return {
       port: serverInfo.port,
       localIP: serverInfo.advertisedHost,
@@ -113,55 +126,84 @@ function registerIpcHandlers(serverInfo: StartedServerInfo): void {
     }
   })
 
-  ipcMain.on('remote:state-update', (_event, message) => {
-    broadcastToClients(message)
+  registerGuardedIpcOn(ipcMain, 'remote:state-update', isTrustedIpc, (_event, message) => {
+    broadcastToClients(message as Parameters<typeof broadcastToClients>[0])
   })
 
-  ipcMain.on('remote:full-state', (_event, state, broadcast = false) => {
-    updateCachedState(state)
-    if (broadcast) {
-      broadcastToClients({ type: 'full-state', payload: state })
-    }
-  })
+  registerGuardedIpcOn(
+    ipcMain,
+    'remote:full-state',
+    isTrustedIpc,
+    (_event, state, broadcast = false) => {
+      updateCachedState(state as Parameters<typeof updateCachedState>[0])
+      if (broadcast) {
+        broadcastToClients({
+          type: 'full-state',
+          payload: state as Parameters<typeof updateCachedState>[0],
+        })
+      }
+    },
+  )
 
-  ipcMain.handle('audio:register-path', (_event, filePath: string) => {
-    const existing = audioTokenByPath.get(filePath)
-    if (existing) return existing
-    const token = randomUUID()
-    audioPathRegistry.set(token, filePath)
-    audioTokenByPath.set(filePath, token)
-    return token
-  })
+  registerGuardedIpcHandle(
+    ipcMain,
+    'audio:register-path',
+    isTrustedIpc,
+    (_event, filePath: string) => {
+      const validated = validateLocalAudioPath(filePath)
+      if (!validated.ok) {
+        throw new Error(validated.reason)
+      }
+      const existing = audioTokenByPath.get(validated.filePath)
+      if (existing) return existing
+      const token = randomUUID()
+      audioPathRegistry.set(token, validated.filePath)
+      audioTokenByPath.set(validated.filePath, token)
+      return token
+    },
+  )
 
-  ipcMain.handle('audio:get-lufs', (_event, filePath: string, requestId: string) => {
-    if (typeof filePath !== 'string' || filePath.length === 0) {
-      return { ok: false, reason: 'Missing file path' }
-    }
-    if (typeof requestId !== 'string' || requestId.length === 0) {
-      return { ok: false, reason: 'Missing request id' }
-    }
-    return getLufs(filePath, requestId)
-  })
+  registerGuardedIpcHandle(
+    ipcMain,
+    'audio:get-lufs',
+    isTrustedIpc,
+    (_event, filePath: string, requestId: string) => {
+      if (typeof filePath !== 'string' || filePath.length === 0) {
+        return { ok: false, reason: 'Missing file path' }
+      }
+      if (typeof requestId !== 'string' || requestId.length === 0) {
+        return { ok: false, reason: 'Missing request id' }
+      }
+      return getLufs(filePath, requestId)
+    },
+  )
 
-  ipcMain.on('audio:cancel-lufs', (_event, requestId: string) => {
+  registerGuardedIpcOn(ipcMain, 'audio:cancel-lufs', isTrustedIpc, (_event, requestId: string) => {
     if (typeof requestId === 'string' && requestId.length > 0) {
       cancelLufsRequest(requestId)
     }
   })
 
-  ipcMain.handle('audio:probe-file', (_event, filePath: string) => {
-    if (typeof filePath !== 'string' || filePath.length === 0) {
-      return { ok: false, reason: 'Missing file path' }
-    }
-    return probeAudioFile(filePath)
-  })
+  registerGuardedIpcHandle(
+    ipcMain,
+    'audio:probe-file',
+    isTrustedIpc,
+    (_event, filePath: string) => {
+      if (typeof filePath !== 'string' || filePath.length === 0) {
+        return { ok: false, reason: 'Missing file path' }
+      }
+      return probeAudioFile(filePath)
+    },
+  )
 
-  ipcMain.handle('app:get-version', () => {
+  registerGuardedIpcHandle(ipcMain, 'app:get-version', isTrustedIpc, () => {
     return app.getVersion()
   })
 
-  ipcMain.handle(
+  registerGuardedIpcHandle(
+    ipcMain,
     'campaign:export',
+    isTrustedIpc,
     async (_event, json: string, suggestedName: string): Promise<boolean> => {
       const { canceled, filePath } = await dialog.showSaveDialog({
         defaultPath: suggestedName,
@@ -173,35 +215,49 @@ function registerIpcHandlers(serverInfo: StartedServerInfo): void {
     },
   )
 
-  ipcMain.handle('campaign:import', async (): Promise<string | null> => {
-    const { canceled, filePaths } = await dialog.showOpenDialog({
-      filters: [AMBORA_FILE_FILTER],
-      properties: ['openFile'],
-    })
-    if (canceled || filePaths.length === 0) return null
-    return readFileSync(filePaths[0], 'utf-8')
-  })
-
-  ipcMain.handle('campaign:collect-media', (event, campaign: Campaign, requestId: string) =>
-    collectCampaignMedia(campaign, (progress: CollectMediaProgress) => {
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('campaign:collect-media-progress', { requestId, progress })
-      }
-    }),
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:import',
+    isTrustedIpc,
+    async (): Promise<string | null> => {
+      const { canceled, filePaths } = await dialog.showOpenDialog({
+        filters: [AMBORA_FILE_FILTER],
+        properties: ['openFile'],
+      })
+      if (canceled || filePaths.length === 0) return null
+      return readFileSync(filePaths[0], 'utf-8')
+    },
   )
 
-  ipcMain.handle('youtube:get-title', async (_event, videoUrl: string) => {
-    try {
-      const response = await net.fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(videoUrl)}&format=json`,
-      )
-      if (!response.ok) return null
-      const data = (await response.json()) as { title?: string }
-      return data.title ?? null
-    } catch {
-      return null
-    }
-  })
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:collect-media',
+    isTrustedIpc,
+    (event, campaign: Campaign, requestId: string) =>
+      collectCampaignMedia(campaign, (progress: CollectMediaProgress) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('campaign:collect-media-progress', { requestId, progress })
+        }
+      }),
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'youtube:get-title',
+    isTrustedIpc,
+    async (_event, videoUrl: string) => {
+      try {
+        const response = await net.fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(videoUrl)}&format=json`,
+        )
+        if (!response.ok) return null
+        const data = (await response.json()) as { title?: string }
+        return data.title ?? null
+      } catch {
+        return null
+      }
+    },
+  )
 }
 
 function reportFatalStartupError(error: unknown): void {
@@ -262,16 +318,21 @@ async function startup(): Promise<void> {
     }),
   )
 
+  const isTrustedIpc = createTrustedIpcEventGuard({
+    policy: navPolicy,
+    getMainWindow: () => mainWindow,
+  })
+
   registerSessionSecurityHandlers(session.defaultSession, {
     policy: navPolicy,
     getMainWindow: () => mainWindow,
     getSources: () => desktopCapturer.getSources({ types: ['screen'] }),
   })
 
-  registerIpcHandlers(serverInfo)
+  registerIpcHandlers(serverInfo, isTrustedIpc)
 
   openMainWindow(rendererTarget.url, navPolicy)
-  initAutoUpdate(() => mainWindow)
+  initAutoUpdate(() => mainWindow, isTrustedIpc)
 
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the

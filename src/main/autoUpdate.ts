@@ -1,6 +1,11 @@
 import { app, ipcMain, type BrowserWindow } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { UpdateStatus } from '../shared/types'
+import {
+  registerGuardedIpcHandle,
+  registerGuardedIpcOn,
+  type TrustedIpcEventGuard,
+} from './windowSecurity'
 
 // Long enough that the check never competes with startup work.
 const FIRST_CHECK_DELAY_MS = 10_000
@@ -43,11 +48,14 @@ function check(): void {
  * Never restarts on its own: Ambora may be mid-session, and only the GM
  * decides when the music stops.
  */
-export function initAutoUpdate(windowGetter: () => BrowserWindow | null): void {
+export function initAutoUpdate(
+  windowGetter: () => BrowserWindow | null,
+  isTrustedIpc: TrustedIpcEventGuard = () => false,
+): void {
   getWindow = windowGetter
 
-  ipcMain.handle('update:get-status', () => status)
-  ipcMain.on('update:install', () => {
+  registerGuardedIpcHandle(ipcMain, 'update:get-status', isTrustedIpc, () => status)
+  registerGuardedIpcOn(ipcMain, 'update:install', isTrustedIpc, () => {
     if (!isAutoUpdateSupported()) return
     if (status.state === 'ready') autoUpdater.quitAndInstall()
   })

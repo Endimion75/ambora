@@ -27,6 +27,22 @@ function firstExisting(candidates: string[]): string | null {
   return null
 }
 
+/**
+ * Restrict FFmpeg input I/O strictly to local files (disabling http/https/ftp/
+ * hls/concat/pipe/crypto/etc. protocols built into ffmpeg-static 6.1.1).
+ */
+export const FFMPEG_PROTOCOL_WHITELIST = 'file'
+
+/**
+ * Restrict FFmpeg demuxers to the exact container family required by Ambora's
+ * 10 supported audio extensions (.mp3, .wav, .ogg, .oga, .opus, .flac, .m4a,
+ * .aac, .mp4, .webm), preventing playlist/indirect demuxers (hls, concat, etc.)
+ * from masquerading as audio files.
+ *
+ * Verified empirically against bundled ffmpeg-static 6.1.1-essentials_build.
+ */
+export const FFMPEG_FORMAT_WHITELIST = 'mp3,wav,ogg,flac,mov,aac,matroska'
+
 export function getFfmpegPath(): string {
   const raw = require('ffmpeg-static') as string | null
   if (!raw) {
@@ -36,7 +52,15 @@ export function getFfmpegPath(): string {
   const candidates = [
     unpackAsarPath(raw),
     raw,
-    join(process.resourcesPath, 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'),
+    ...(process.resourcesPath
+      ? [
+          join(
+            process.resourcesPath,
+            'ffmpeg',
+            process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg',
+          ),
+        ]
+      : []),
   ]
 
   const found = firstExisting(candidates)

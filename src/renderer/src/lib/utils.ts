@@ -24,7 +24,12 @@ export function formatDuration(seconds: number | undefined): string {
 const DURATION_PROBE_TIMEOUT_MS = 10_000
 
 export async function getLocalFileDuration(filePath: string): Promise<number | undefined> {
-  const token = await window.api.registerAudioPath(filePath)
+  let token: string
+  try {
+    token = await window.api.registerAudioPath(filePath)
+  } catch {
+    return undefined
+  }
   const audio = new Audio()
   audio.crossOrigin = 'anonymous'
   audio.preload = 'metadata'

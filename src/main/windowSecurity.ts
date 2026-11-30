@@ -3,6 +3,9 @@ import type {
   DesktopCapturerSource,
   DisplayMediaRequestHandlerHandlerRequest,
   Event as ElectronEvent,
+  IpcMain,
+  IpcMainEvent,
+  IpcMainInvokeEvent,
   MediaAccessPermissionRequest,
   PermissionCheckHandlerHandlerDetails,
   PermissionRequest,
@@ -414,4 +417,72 @@ export function registerSessionSecurityHandlers(
       void displayMediaHandler(request, callback)
     })
   }
+}
+
+export type TrustedIpcEventGuard = (event: IpcMainEvent | IpcMainInvokeEvent) => boolean
+
+/**
+ * Create a reusable IPC sender/frame validator backed by the desktop window
+ * security policy. Requires the current trusted desktop WebContents, a live
+ * non-detached `senderFrame` identical to the desktop main frame, and exact
+ * origin + desktop route compliance. Fails closed on any Electron object-access
+ * exception.
+ */
+export function createTrustedIpcEventGuard(
+  options: Pick<DesktopSecurityOptions, 'policy' | 'getMainWindow'>,
+): TrustedIpcEventGuard {
+  const trustedOrigin = assertTrustedLoopbackOrigin(options.policy.trustedOrigin)
+
+  return (event): boolean => {
+    try {
+      if (!event || typeof event !== 'object') return false
+      const trustedWc = getTrustedDesktopWebContents(options.getMainWindow)
+      if (!trustedWc || event.sender !== trustedWc) return false
+
+      const mainFrame = getValidatedTrustedMainFrame(event.senderFrame, options.getMainWindow)
+      if (!mainFrame) return false
+
+      const parsedOrigin = parseStrictHttpOrigin(mainFrame.origin)
+      if (!parsedOrigin || parsedOrigin !== trustedOrigin) return false
+      if (!isAllowedDesktopNavigationUrl(mainFrame.url, options.policy)) return false
+
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
+/**
+ * Register an `ipcMain.handle` handler guarded by `isTrustedIpc`. Unauthorized
+ * invoke calls reject safely without running the underlying handler.
+ */
+export function registerGuardedIpcHandle<TArgs extends unknown[], TResult>(
+  targetIpcMain: Pick<IpcMain, 'handle'>,
+  channel: string,
+  isTrustedIpc: TrustedIpcEventGuard,
+  handler: (event: IpcMainInvokeEvent, ...args: TArgs) => TResult,
+): void {
+  targetIpcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+    if (!isTrustedIpc(event)) {
+      throw new Error(`Unauthorized IPC invoke on channel "${channel}"`)
+    }
+    return handler(event, ...(args as TArgs))
+  })
+}
+
+/**
+ * Register an `ipcMain.on` listener guarded by `isTrustedIpc`. Unauthorized
+ * event messages are ignored silently without side effects.
+ */
+export function registerGuardedIpcOn<TArgs extends unknown[]>(
+  targetIpcMain: Pick<IpcMain, 'on'>,
+  channel: string,
+  isTrustedIpc: TrustedIpcEventGuard,
+  listener: (event: IpcMainEvent, ...args: TArgs) => void,
+): void {
+  targetIpcMain.on(channel, (event: IpcMainEvent, ...args: unknown[]) => {
+    if (!isTrustedIpc(event)) return
+    listener(event, ...(args as TArgs))
+  })
 }
