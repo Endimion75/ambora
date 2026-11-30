@@ -2,9 +2,17 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import type { Campaign } from '../../src/shared/types'
 
+const { mockGetPath, pathState } = vi.hoisted(() => {
+  const pathState = { userData: '/tmp/ambora-test' }
+  return {
+    pathState,
+    mockGetPath: vi.fn(() => pathState.userData),
+  }
+})
+
 vi.mock('electron', () => ({
   app: {
-    getPath: () => '/tmp/ambora-test',
+    getPath: mockGetPath,
   },
 }))
 
@@ -39,15 +47,20 @@ const mockRenameSync = vi.mocked(renameSync)
 let loadCampaigns: typeof import('../../src/main/data').loadCampaigns
 let saveCampaigns: typeof import('../../src/main/data').saveCampaigns
 let flushSave: typeof import('../../src/main/data').flushSave
+let loadLufsCache: typeof import('../../src/main/data').loadLufsCache
+let saveLufsCache: typeof import('../../src/main/data').saveLufsCache
 
 beforeEach(async () => {
   vi.useFakeTimers()
   vi.clearAllMocks()
+  pathState.userData = '/tmp/ambora-test'
   vi.resetModules()
   const mod = await import('../../src/main/data')
   loadCampaigns = mod.loadCampaigns
   saveCampaigns = mod.saveCampaigns
   flushSave = mod.flushSave
+  loadLufsCache = mod.loadLufsCache
+  saveLufsCache = mod.saveLufsCache
 })
 
 afterEach(() => {
@@ -234,5 +247,38 @@ describe('flushSave', () => {
     vi.advanceTimersByTime(1000)
     expect(mockWriteFileSync).not.toHaveBeenCalled()
     expect(mockRenameSync).not.toHaveBeenCalled()
+  })
+})
+
+describe('lazy userData path resolution', () => {
+  it('does not read app.getPath("userData") during module initialization', () => {
+    expect(mockGetPath).not.toHaveBeenCalled()
+  })
+
+  it('uses updated userData path after import for campaigns and LUFS cache without touching original path', () => {
+    const devUserData = '/tmp/ambora-dev'
+    pathState.userData = devUserData
+    mockExistsSync.mockReturnValue(true)
+    mockReadFileSync.mockImplementation((targetPath) => {
+      if (String(targetPath).endsWith('lufs-cache.json')) return '{"v1:a":-14}'
+      return '[]'
+    })
+
+    loadCampaigns()
+    saveCampaigns([makeCampaign('Isolated')])
+    flushSave()
+    expect(loadLufsCache()).toEqual({ 'v1:a': -14 })
+    saveLufsCache({ 'v1:b': -16 })
+
+    const touchedPaths = [
+      ...mockExistsSync.mock.calls.map((c) => String(c[0])),
+      ...mockReadFileSync.mock.calls.map((c) => String(c[0])),
+      ...mockWriteFileSync.mock.calls.map((c) => String(c[0])),
+      ...mockRenameSync.mock.calls.flatMap((c) => [String(c[0]), String(c[1])]),
+    ]
+
+    expect(touchedPaths.length).toBeGreaterThan(0)
+    expect(touchedPaths.every((p) => p.includes('ambora-dev'))).toBe(true)
+    expect(touchedPaths.some((p) => p.includes('ambora-test'))).toBe(false)
   })
 })

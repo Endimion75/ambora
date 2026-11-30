@@ -16,17 +16,17 @@ import { randomUUID } from 'node:crypto'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { AMBORA_FILE_FILTER } from '../shared/exportTypes'
 import icon from '../../resources/icon.png?asset'
+import { configureRuntimeProfile } from './profile'
 import { loadCampaigns, saveCampaigns, flushSave } from './data'
 import {
   startServer,
   stopServer,
   broadcastToClients,
   updateCachedState,
-  getLocalIP,
   getConnectedClients,
   setMainWindow,
-  DEFAULT_PORT,
-  PORT_ATTEMPTS,
+  resolveServerConfig,
+  type StartedServerInfo,
 } from './server'
 import { cancelLufsRequest, flushLufsCache, getLufs } from './lufsCache'
 import { probeAudioFile } from './audioProbe'
@@ -107,7 +107,7 @@ function createWindow(serverPort: number): BrowserWindow {
   return win
 }
 
-function registerIpcHandlers(serverPort: number): void {
+function registerIpcHandlers(serverInfo: StartedServerInfo): void {
   ipcMain.handle('data:get-campaigns', () => {
     return loadCampaigns() // LoadCampaignsResult
   })
@@ -117,7 +117,11 @@ function registerIpcHandlers(serverPort: number): void {
   })
 
   ipcMain.handle('server:get-info', () => {
-    return { port: serverPort, localIP: getLocalIP(), clients: getConnectedClients() }
+    return {
+      port: serverInfo.port,
+      localIP: serverInfo.advertisedHost,
+      clients: getConnectedClients(),
+    }
   })
 
   ipcMain.on('remote:state-update', (_event, message) => {
@@ -211,38 +215,16 @@ function registerIpcHandlers(serverPort: number): void {
   })
 }
 
-// Register custom protocol for serving local audio files.
-// Must be called before app is ready.
-// `corsEnabled` matters for the fetch() consumers (ambient clip decoding, LUFS
-// analysis): the renderer has an http:// origin, so reading this scheme with
-// fetch() is a cross-origin request. Without it Chromium blocks the request
-// outright and the caller only sees "Failed to fetch". The <audio> element path
-// is unaffected either way — media loads are no-cors.
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'local-audio',
-    privileges: {
-      // `standard` + `secure` are required for reliable Chromium media loads on
-      // custom schemes (without them, some files intermittently fail to demux
-      // with MEDIA_ERR_SRC_NOT_SUPPORTED). See electron#51442.
-      standard: true,
-      secure: true,
-      stream: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-    },
-  },
-])
-
 function reportFatalStartupError(error: unknown): void {
   console.error('[startup] Ambora could not start:', error)
 
-  const lastPort = DEFAULT_PORT + PORT_ATTEMPTS - 1
+  const { defaultPort, portAttempts } = resolveServerConfig()
+  const lastPort = defaultPort + portAttempts - 1
   const detail = error instanceof Error ? error.message : String(error)
   const message =
     (error as NodeJS.ErrnoException | null)?.code === 'EADDRINUSE'
       ? `Ambora needs a local port to serve its own window and the phone remote, ` +
-        `but every port from ${DEFAULT_PORT} to ${lastPort} is already taken.\n\n` +
+        `but every port from ${defaultPort} to ${lastPort} is already taken.\n\n` +
         `A development server is the usual cause. Quit whatever is holding those ` +
         `ports and open Ambora again.`
       : `Ambora's local server did not start, so there is nothing for the app to load.` +
@@ -377,11 +359,11 @@ async function startup(): Promise<void> {
   // Start the Express server first: in production the renderer loads from
   // http://localhost:<port>/desktop/, and the port it settled on has to reach
   // the window, the pairing URL, and the QR code from one place.
-  const serverPort = await startServer()
+  const serverInfo = await startServer()
 
-  registerIpcHandlers(serverPort)
+  registerIpcHandlers(serverInfo)
 
-  mainWindow = createWindow(serverPort)
+  mainWindow = createWindow(serverInfo.port)
   setMainWindow(mainWindow)
   initAutoUpdate(() => mainWindow)
 
@@ -389,29 +371,66 @@ async function startup(): Promise<void> {
     // On macOS it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow(serverPort)
+      mainWindow = createWindow(serverInfo.port)
       setMainWindow(mainWindow)
     }
   })
 }
 
-// Without this catch the rejection is unhandled, createWindow() never runs, and
-// on macOS the process stays alive with no window at all — indistinguishable
-// from a crash or a broken install. Whatever goes wrong, say so.
-app.whenReady().then(startup).catch(reportFatalStartupError)
+// Configure isolated dev profile synchronously before Electron becomes ready
+// and before any custom protocol, session, or persistence access can occur.
+// Fail closed if dev isolation cannot be guaranteed so production data is never touched.
+let profileConfigured = false
+try {
+  configureRuntimeProfile()
+  profileConfigured = true
+} catch (error) {
+  console.error('[profile] Fatal: refusing to start without isolated development profile:', error)
+  app.exit(1)
+}
 
-// Flush pending data writes and stop server before quitting
-app.on('before-quit', () => {
-  stopServer()
-  flushSave()
-  flushLufsCache()
-})
+if (profileConfigured) {
+  // Register custom protocol for serving local audio files.
+  // Must be called before app is ready.
+  // `corsEnabled` matters for the fetch() consumers (ambient clip decoding, LUFS
+  // analysis): the renderer has an http:// origin, so reading this scheme with
+  // fetch() is a cross-origin request. Without it Chromium blocks the request
+  // outright and the caller only sees "Failed to fetch". The <audio> element path
+  // is unaffected either way — media loads are no-cors.
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: 'local-audio',
+      privileges: {
+        // `standard` + `secure` are required for reliable Chromium media loads on
+        // custom schemes (without them, some files intermittently fail to demux
+        // with MEDIA_ERR_SRC_NOT_SUPPORTED). See electron#51442.
+        standard: true,
+        secure: true,
+        stream: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+      },
+    },
+  ])
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})
+  // Without this catch the rejection is unhandled, createWindow() never runs, and
+  // on macOS the process stays alive with no window at all — indistinguishable
+  // from a crash or a broken install. Whatever goes wrong, say so.
+  app.whenReady().then(startup).catch(reportFatalStartupError)
+
+  // Flush pending data writes and stop server before quitting
+  app.on('before-quit', () => {
+    stopServer()
+    flushSave()
+    flushLufsCache()
+  })
+
+  // Quit when all windows are closed, except on macOS. There, it's common
+  // for applications and their menu bar to stay active until the user quits
+  // explicitly with Cmd + Q.
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
+}

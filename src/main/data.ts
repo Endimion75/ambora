@@ -6,30 +6,50 @@ import { createStarterCampaign } from './starterCampaign'
 
 export type { LoadCampaignsResult }
 
-const DATA_DIR = join(app.getPath('userData'), 'ambora-data')
-const CAMPAIGNS_FILE = join(DATA_DIR, 'campaigns.json')
-const CAMPAIGNS_TMP = join(DATA_DIR, 'campaigns.json.tmp')
-const CAMPAIGNS_BAK = join(DATA_DIR, 'campaigns.json.bak')
-const LUFS_CACHE_FILE = join(DATA_DIR, 'lufs-cache.json')
-const LUFS_CACHE_TMP = join(DATA_DIR, 'lufs-cache.json.tmp')
-const STARTER_SEEDED_FILE = join(DATA_DIR, '.starter-seeded')
+interface DataPaths {
+  dataDir: string
+  campaignsFile: string
+  campaignsTmp: string
+  campaignsBak: string
+  lufsCacheFile: string
+  lufsCacheTmp: string
+  starterSeededFile: string
+}
+
 const SAVE_DEBOUNCE_MS = 500
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let pendingData: Campaign[] | null = null
 
-function ensureDataDir(): void {
-  if (!existsSync(DATA_DIR)) {
-    mkdirSync(DATA_DIR, { recursive: true })
+/**
+ * Resolve persistence paths lazily from Electron's current `userData` path so
+ * module import order can never freeze paths before dev profile isolation runs.
+ */
+function getDataPaths(): DataPaths {
+  const dataDir = join(app.getPath('userData'), 'ambora-data')
+  return {
+    dataDir,
+    campaignsFile: join(dataDir, 'campaigns.json'),
+    campaignsTmp: join(dataDir, 'campaigns.json.tmp'),
+    campaignsBak: join(dataDir, 'campaigns.json.bak'),
+    lufsCacheFile: join(dataDir, 'lufs-cache.json'),
+    lufsCacheTmp: join(dataDir, 'lufs-cache.json.tmp'),
+    starterSeededFile: join(dataDir, '.starter-seeded'),
   }
 }
 
-function needsStarterSeed(campaigns: Campaign[]): boolean {
-  return campaigns.length === 0 && !existsSync(STARTER_SEEDED_FILE)
+function ensureDataDir(dataDir: string): void {
+  if (!existsSync(dataDir)) {
+    mkdirSync(dataDir, { recursive: true })
+  }
 }
 
-function markStarterSeeded(): void {
-  writeFileSync(STARTER_SEEDED_FILE, '', 'utf-8')
+function needsStarterSeed(campaigns: Campaign[], starterSeededFile: string): boolean {
+  return campaigns.length === 0 && !existsSync(starterSeededFile)
+}
+
+function markStarterSeeded(starterSeededFile: string): void {
+  writeFileSync(starterSeededFile, '', 'utf-8')
 }
 
 function parseCampaignsJson(raw: string): Campaign[] | null {
@@ -49,8 +69,14 @@ function readCampaignsFile(path: string): Campaign[] | null {
  * Atomically replace `target` with the contents of a temp file.
  * Keeps a `.bak` of the previous good file when one exists.
  */
-function atomicWriteJson(target: string, tmp: string, bak: string | null, value: unknown): void {
-  ensureDataDir()
+function atomicWriteJson(
+  dataDir: string,
+  target: string,
+  tmp: string,
+  bak: string | null,
+  value: unknown,
+): void {
+  ensureDataDir(dataDir)
   const json = JSON.stringify(value, null, 2)
   writeFileSync(tmp, json, 'utf-8')
   if (bak && existsSync(target)) {
@@ -60,39 +86,47 @@ function atomicWriteJson(target: string, tmp: string, bak: string | null, value:
 }
 
 function writeToDisk(campaigns: Campaign[]): void {
-  atomicWriteJson(CAMPAIGNS_FILE, CAMPAIGNS_TMP, CAMPAIGNS_BAK, campaigns)
+  const paths = getDataPaths()
+  atomicWriteJson(
+    paths.dataDir,
+    paths.campaignsFile,
+    paths.campaignsTmp,
+    paths.campaignsBak,
+    campaigns,
+  )
 }
 
 export function loadCampaigns(): LoadCampaignsResult {
   try {
-    ensureDataDir()
+    const paths = getDataPaths()
+    ensureDataDir(paths.dataDir)
 
-    if (existsSync(CAMPAIGNS_FILE)) {
+    if (existsSync(paths.campaignsFile)) {
       try {
-        const campaigns = readCampaignsFile(CAMPAIGNS_FILE)
+        const campaigns = readCampaignsFile(paths.campaignsFile)
         if (campaigns === null) {
           throw new Error('campaigns.json root is not an array')
         }
-        if (needsStarterSeed(campaigns)) {
+        if (needsStarterSeed(campaigns, paths.starterSeededFile)) {
           const seeded = [createStarterCampaign()]
           writeToDisk(seeded)
-          markStarterSeeded()
+          markStarterSeeded(paths.starterSeededFile)
           return { campaigns: seeded }
         }
-        if (!existsSync(STARTER_SEEDED_FILE)) {
-          markStarterSeeded()
+        if (!existsSync(paths.starterSeededFile)) {
+          markStarterSeeded(paths.starterSeededFile)
         }
         return { campaigns }
       } catch (primaryError) {
         // Primary exists but is unreadable/corrupt — try last-known-good backup.
         // Never silently present this as an empty library (and never seed over it).
         console.error('[data] Failed to load campaigns.json:', primaryError)
-        if (existsSync(CAMPAIGNS_BAK)) {
+        if (existsSync(paths.campaignsBak)) {
           try {
-            const backup = readCampaignsFile(CAMPAIGNS_BAK)
+            const backup = readCampaignsFile(paths.campaignsBak)
             if (backup !== null) {
-              if (!existsSync(STARTER_SEEDED_FILE)) {
-                markStarterSeeded()
+              if (!existsSync(paths.starterSeededFile)) {
+                markStarterSeeded(paths.starterSeededFile)
               }
               return {
                 campaigns: backup,
@@ -104,8 +138,8 @@ export function loadCampaigns(): LoadCampaignsResult {
             console.error('[data] Failed to load campaigns.json.bak:', backupError)
           }
         }
-        if (!existsSync(STARTER_SEEDED_FILE)) {
-          markStarterSeeded()
+        if (!existsSync(paths.starterSeededFile)) {
+          markStarterSeeded(paths.starterSeededFile)
         }
         return {
           campaigns: [],
@@ -117,12 +151,12 @@ export function loadCampaigns(): LoadCampaignsResult {
 
     // No campaigns file yet.
     let campaigns: Campaign[] = []
-    if (needsStarterSeed(campaigns)) {
+    if (needsStarterSeed(campaigns, paths.starterSeededFile)) {
       campaigns = [createStarterCampaign()]
       writeToDisk(campaigns)
-      markStarterSeeded()
-    } else if (!existsSync(STARTER_SEEDED_FILE)) {
-      markStarterSeeded()
+      markStarterSeeded(paths.starterSeededFile)
+    } else if (!existsSync(paths.starterSeededFile)) {
+      markStarterSeeded(paths.starterSeededFile)
     }
     return { campaigns }
   } catch (error) {
@@ -161,11 +195,12 @@ export function flushSave(): void {
 
 export function loadLufsCache(): Record<string, number> {
   try {
-    ensureDataDir()
-    if (!existsSync(LUFS_CACHE_FILE)) {
+    const paths = getDataPaths()
+    ensureDataDir(paths.dataDir)
+    if (!existsSync(paths.lufsCacheFile)) {
       return {}
     }
-    const raw = readFileSync(LUFS_CACHE_FILE, 'utf-8')
+    const raw = readFileSync(paths.lufsCacheFile, 'utf-8')
     const data: unknown = JSON.parse(raw)
     if (typeof data !== 'object' || data === null || Array.isArray(data)) {
       return {}
@@ -177,5 +212,6 @@ export function loadLufsCache(): Record<string, number> {
 }
 
 export function saveLufsCache(cache: Record<string, number>): void {
-  atomicWriteJson(LUFS_CACHE_FILE, LUFS_CACHE_TMP, null, cache)
+  const paths = getDataPaths()
+  atomicWriteJson(paths.dataDir, paths.lufsCacheFile, paths.lufsCacheTmp, null, cache)
 }

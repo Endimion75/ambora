@@ -2,24 +2,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type Listener = (...args: unknown[]) => void
 
-const { mockApp, ipcHandlers, ipcListeners, mockUpdater, updaterListeners } = vi.hoisted(() => {
-  const updaterListeners = new Map<string, Listener>()
-  return {
-    mockApp: { isPackaged: true },
-    ipcHandlers: new Map<string, Listener>(),
-    ipcListeners: new Map<string, Listener>(),
-    updaterListeners,
-    mockUpdater: {
-      autoDownload: false,
-      autoInstallOnAppQuit: false,
-      checkForUpdates: vi.fn(),
-      quitAndInstall: vi.fn(),
-      on: vi.fn((event: string, listener: Listener) => {
-        updaterListeners.set(event, listener)
-      }),
-    },
-  }
-})
+const { mockApp, ipcHandlers, ipcListeners, mockUpdater, updaterListeners, getterStats } =
+  vi.hoisted(() => {
+    const updaterListeners = new Map<string, Listener>()
+    const getterStats = { accessCount: 0 }
+    return {
+      mockApp: { isPackaged: true },
+      ipcHandlers: new Map<string, Listener>(),
+      ipcListeners: new Map<string, Listener>(),
+      updaterListeners,
+      getterStats,
+      mockUpdater: {
+        autoDownload: false,
+        autoInstallOnAppQuit: false,
+        checkForUpdates: vi.fn(),
+        quitAndInstall: vi.fn(),
+        on: vi.fn((event: string, listener: Listener) => {
+          updaterListeners.set(event, listener)
+        }),
+      },
+    }
+  })
 
 vi.mock('electron', () => ({
   app: mockApp,
@@ -28,7 +31,12 @@ vi.mock('electron', () => ({
     on: (channel: string, listener: Listener) => ipcListeners.set(channel, listener),
   },
 }))
-vi.mock('electron-updater', () => ({ autoUpdater: mockUpdater }))
+vi.mock('electron-updater', () => ({
+  get autoUpdater() {
+    getterStats.accessCount += 1
+    return mockUpdater
+  },
+}))
 
 import {
   __resetAutoUpdateForTests,
@@ -56,6 +64,7 @@ describe('auto-update', () => {
     ipcHandlers.clear()
     ipcListeners.clear()
     updaterListeners.clear()
+    getterStats.accessCount = 0
     mockApp.isPackaged = true
     mockUpdater.checkForUpdates.mockResolvedValue(null)
     setPlatform('darwin')
@@ -80,11 +89,14 @@ describe('auto-update', () => {
     expect(isAutoUpdateSupported()).toBe(false)
   })
 
-  it('never checks from a dev build, but still answers the renderer', async () => {
+  it('never checks from a dev build, never instantiates autoUpdater, and still answers the renderer', async () => {
     mockApp.isPackaged = false
     initAutoUpdate(() => null)
+    ipcListeners.get('update:install')?.()
     await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000)
+    expect(getterStats.accessCount).toBe(0)
     expect(mockUpdater.checkForUpdates).not.toHaveBeenCalled()
+    expect(mockUpdater.quitAndInstall).not.toHaveBeenCalled()
     expect(ipcHandlers.get('update:get-status')?.()).toEqual({ state: 'idle' })
   })
 

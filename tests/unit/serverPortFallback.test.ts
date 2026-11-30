@@ -4,13 +4,30 @@ import type { AddressInfo } from 'net'
 import { WebSocketServer } from 'ws'
 
 // server.ts imports these at module scope; the port logic touches neither.
+const mockElectronApp = vi.hoisted(() => ({
+  isPackaged: false,
+  getAppPath: () => '/tmp/ambora-test',
+}))
 vi.mock('electron', () => ({
-  app: { getAppPath: () => '/tmp/ambora-test' },
+  app: mockElectronApp,
   BrowserWindow: class {},
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: true } }))
 
-import { listenOnFirstFreePort, DEFAULT_PORT, PORT_ATTEMPTS } from '../../src/main/server'
+import {
+  listenOnFirstFreePort,
+  resolveServerConfig,
+  getPortRange,
+  getAdvertisedHost,
+  getLocalIP,
+  startServer,
+  stopServer,
+  DEFAULT_PORT,
+  DEV_DEFAULT_PORT,
+  PORT_ATTEMPTS,
+  LOOPBACK_HOST,
+  LAN_HOST,
+} from '../../src/main/server'
 
 const HOST = '127.0.0.1'
 /** Reserved for documentation (RFC 5737), so never bindable on a real host. */
@@ -151,5 +168,137 @@ describe('WebSocketServer attach order', () => {
     expect(() => socketServer.emit('error', new Error('bind failed'))).toThrow('bind failed')
 
     socketServer.close()
+  })
+})
+
+describe('resolveServerConfig, port ranges, and getAdvertisedHost', () => {
+  it('defaults to loopback and fixed ports 3100-3109 in development mode', () => {
+    const config = resolveServerConfig({ isPackaged: false, env: {} })
+    expect(config).toEqual({
+      host: LOOPBACK_HOST,
+      defaultPort: DEV_DEFAULT_PORT,
+      portAttempts: PORT_ATTEMPTS,
+      allowLan: false,
+    })
+
+    const devPorts = getPortRange(config)
+    expect(devPorts).toEqual([3100, 3101, 3102, 3103, 3104, 3105, 3106, 3107, 3108, 3109])
+    expect(getAdvertisedHost(config.host)).toBe(LOOPBACK_HOST)
+  })
+
+  it('keeps development ports 3100-3109 completely disjoint from production ports 3000-3009', () => {
+    const prodPorts = getPortRange(resolveServerConfig({ isPackaged: true, env: {} }))
+    const devPorts = getPortRange(resolveServerConfig({ isPackaged: false, env: {} }))
+
+    expect(prodPorts).toEqual([3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007, 3008, 3009])
+    expect(devPorts).toEqual([3100, 3101, 3102, 3103, 3104, 3105, 3106, 3107, 3108, 3109])
+
+    const prodSet = new Set(prodPorts)
+    expect(devPorts.some((port) => prodSet.has(port))).toBe(false)
+  })
+
+  it('ignores any AMBORA_DEV_PORT env var and keeps the fixed 3100-3109 development range', () => {
+    const config = resolveServerConfig({
+      isPackaged: false,
+      env: { AMBORA_DEV_PORT: '3000' },
+    })
+
+    expect(config.defaultPort).toBe(DEV_DEFAULT_PORT)
+    expect(getPortRange(config)).toEqual([
+      3100, 3101, 3102, 3103, 3104, 3105, 3106, 3107, 3108, 3109,
+    ])
+  })
+
+  it('allows explicit LAN opt-in in development mode while preserving the dev port range', () => {
+    expect(resolveServerConfig({ isPackaged: false, env: { AMBORA_DEV_ALLOW_LAN: '1' } })).toEqual({
+      host: LAN_HOST,
+      defaultPort: DEV_DEFAULT_PORT,
+      portAttempts: PORT_ATTEMPTS,
+      allowLan: true,
+    })
+
+    expect(
+      resolveServerConfig({ isPackaged: false, env: { AMBORA_DEV_ALLOW_LAN: 'true' } }),
+    ).toEqual({
+      host: LAN_HOST,
+      defaultPort: DEV_DEFAULT_PORT,
+      portAttempts: PORT_ATTEMPTS,
+      allowLan: true,
+    })
+
+    expect(getAdvertisedHost(LAN_HOST)).toBe(getLocalIP())
+  })
+
+  it('never falls back past the final port in the configured range', async () => {
+    const occupied = [await occupyFreePort(), await occupyFreePort()]
+    const server = subject()
+
+    await expect(listenOnFirstFreePort(server, HOST, occupied)).rejects.toMatchObject({
+      code: 'EADDRINUSE',
+    })
+    expect(server.listening).toBe(false)
+  })
+
+  it('preserves packaged production defaults and ignores development env vars', () => {
+    const config = resolveServerConfig({
+      isPackaged: true,
+      env: { AMBORA_DEV_ALLOW_LAN: '0', AMBORA_DEV_PORT: '3999' },
+    })
+
+    expect(config).toEqual({
+      host: LAN_HOST,
+      defaultPort: DEFAULT_PORT,
+      portAttempts: PORT_ATTEMPTS,
+      allowLan: true,
+    })
+  })
+})
+
+describe('development startServer loopback binding', () => {
+  const originalAllowLan = process.env.AMBORA_DEV_ALLOW_LAN
+
+  afterEach(() => {
+    stopServer()
+    mockElectronApp.isPackaged = false
+    if (originalAllowLan === undefined) {
+      delete process.env.AMBORA_DEV_ALLOW_LAN
+    } else {
+      process.env.AMBORA_DEV_ALLOW_LAN = originalAllowLan
+    }
+  })
+
+  it('binds a live loopback server on 127.0.0.1 within 3100-3109 and releases the port on stop', async () => {
+    delete process.env.AMBORA_DEV_ALLOW_LAN
+    mockElectronApp.isPackaged = false
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    try {
+      const info = await startServer()
+
+      expect(info.host).toBe(LOOPBACK_HOST)
+      expect(info.advertisedHost).toBe(LOOPBACK_HOST)
+      expect(info.port).toBeGreaterThanOrEqual(DEV_DEFAULT_PORT)
+      expect(info.port).toBeLessThanOrEqual(DEV_DEFAULT_PORT + PORT_ATTEMPTS - 1)
+
+      // Prove the OS socket is actively bound on 127.0.0.1:<port>.
+      await expect(
+        listenOnFirstFreePort(subject(), LOOPBACK_HOST, [info.port]),
+      ).rejects.toMatchObject({
+        code: 'EADDRINUSE',
+      })
+
+      stopServer()
+
+      // Allow the closed handle to release, then verify the same loopback port is free again.
+      await vi.waitFor(async () => {
+        const probe = subject()
+        await expect(listenOnFirstFreePort(probe, LOOPBACK_HOST, [info.port])).resolves.toBe(
+          info.port,
+        )
+        await close(probe)
+      })
+    } finally {
+      logSpy.mockRestore()
+    }
   })
 })

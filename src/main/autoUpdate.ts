@@ -31,7 +31,7 @@ function setStatus(next: UpdateStatus): void {
 
 function check(): void {
   // Once an update is downloaded there is nothing more to do until restart.
-  if (status.state !== 'idle') return
+  if (!isAutoUpdateSupported() || status.state !== 'idle') return
   autoUpdater.checkForUpdates().catch((error: unknown) => {
     // Offline at the table is normal. Say nothing; the next check retries.
     console.warn('[auto-update] check failed:', error instanceof Error ? error.message : error)
@@ -48,6 +48,7 @@ export function initAutoUpdate(windowGetter: () => BrowserWindow | null): void {
 
   ipcMain.handle('update:get-status', () => status)
   ipcMain.on('update:install', () => {
+    if (!isAutoUpdateSupported()) return
     if (status.state === 'ready') autoUpdater.quitAndInstall()
   })
 

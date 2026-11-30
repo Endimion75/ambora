@@ -14,10 +14,74 @@ import { parseRemoteCommand } from '../shared/remoteCommand'
  * pairing URL keeps working, rather than chasing an ephemeral port each time.
  */
 export const DEFAULT_PORT = 3000
-/** Consecutive ports tried, starting at DEFAULT_PORT, before giving up. */
+/** Dedicated development port range to avoid colliding with an installed production instance. */
+export const DEV_DEFAULT_PORT = 3100
+/** Consecutive ports tried, starting at the active default port, before giving up. */
 export const PORT_ATTEMPTS = 10
+export const LOOPBACK_HOST = '127.0.0.1'
+export const LAN_HOST = '0.0.0.0'
 /** Drop oversized remote messages (commands are tiny JSON). */
 const WS_MAX_PAYLOAD = 64 * 1024
+
+export interface ServerNetworkConfig {
+  host: string
+  defaultPort: number
+  portAttempts: number
+  allowLan: boolean
+}
+
+export interface StartedServerInfo {
+  port: number
+  host: string
+  advertisedHost: string
+}
+
+function isTruthyEnvFlag(value: string | undefined): boolean {
+  if (!value) return false
+  const normalized = value.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true'
+}
+
+export function getPortRange(
+  config: Pick<ServerNetworkConfig, 'defaultPort' | 'portAttempts'>,
+): number[] {
+  return Array.from({ length: config.portAttempts }, (_, i) => config.defaultPort + i)
+}
+
+/**
+ * Determine bind address and port range for the local remote server.
+ *
+ * Packaged production always preserves upstream behaviour (`0.0.0.0` on 3000..3009).
+ * Development defaults to loopback (`127.0.0.1` on 3100..3109) and requires explicit
+ * `AMBORA_DEV_ALLOW_LAN=1` opt-in before listening on LAN interfaces.
+ */
+export function resolveServerConfig(options?: {
+  isPackaged?: boolean
+  env?: NodeJS.ProcessEnv
+}): ServerNetworkConfig {
+  const isPackaged = options?.isPackaged ?? app.isPackaged
+  if (isPackaged) {
+    return {
+      host: LAN_HOST,
+      defaultPort: DEFAULT_PORT,
+      portAttempts: PORT_ATTEMPTS,
+      allowLan: true,
+    }
+  }
+
+  const env = options?.env ?? process.env
+  const allowLan = isTruthyEnvFlag(env.AMBORA_DEV_ALLOW_LAN)
+  return {
+    host: allowLan ? LAN_HOST : LOOPBACK_HOST,
+    defaultPort: DEV_DEFAULT_PORT,
+    portAttempts: PORT_ATTEMPTS,
+    allowLan,
+  }
+}
+
+export function getAdvertisedHost(bindHost: string): string {
+  return bindHost === LOOPBACK_HOST ? LOOPBACK_HOST : getLocalIP()
+}
 
 let httpServer: ReturnType<typeof createServer> | null = null
 let wss: WebSocketServer | null = null
@@ -133,8 +197,8 @@ function bind(server: Server, host: string, port: number): Promise<number> {
   })
 }
 
-/** Resolves with the port the server actually bound to. */
-export async function startServer(): Promise<number> {
+/** Resolves with the bound port, bind host, and advertised host for remote URLs. */
+export async function startServer(): Promise<StartedServerInfo> {
   const expressApp = express()
 
   // In production, serve the renderer build at /desktop/ so the
@@ -161,8 +225,9 @@ export async function startServer(): Promise<number> {
   const server = createServer(expressApp)
   httpServer = server
 
-  const ports = Array.from({ length: PORT_ATTEMPTS }, (_, i) => DEFAULT_PORT + i)
-  const port = await listenOnFirstFreePort(server, '0.0.0.0', ports)
+  const config = resolveServerConfig()
+  const ports = getPortRange(config)
+  const port = await listenOnFirstFreePort(server, config.host, ports)
 
   // Attached only once the port is ours. `ws` forwards the HTTP server's
   // 'error' to the WebSocketServer, which has no error listener of its own, so
@@ -219,11 +284,15 @@ export async function startServer(): Promise<number> {
     })
   })
 
-  if (port !== DEFAULT_PORT) {
-    console.log(`[server] Port ${DEFAULT_PORT} was in use, fell back to ${port}`)
+  if (port !== config.defaultPort) {
+    console.log(`[server] Port ${config.defaultPort} was in use, fell back to ${port}`)
   }
-  console.log(`[server] Listening on http://0.0.0.0:${port}`)
-  return port
+  console.log(`[server] Listening on http://${config.host}:${port}`)
+  return {
+    port,
+    host: config.host,
+    advertisedHost: getAdvertisedHost(config.host),
+  }
 }
 
 export function stopServer(): void {

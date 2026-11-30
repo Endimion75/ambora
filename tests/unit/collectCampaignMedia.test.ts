@@ -362,4 +362,24 @@ describe('collectCampaignMedia', () => {
 
     await expect(collectCampaignMedia(campaign)).rejects.toThrow('Invalid campaign id')
   })
+
+  it('writes collected media under a redirected dev userData path without touching production', async () => {
+    const prodUserData = join(testDir, 'Ambora')
+    const devUserData = join(testDir, 'ambora-dev')
+    await mkdir(join(prodUserData, 'ambora-data'), { recursive: true })
+    const prodSentinel = join(prodUserData, 'ambora-data', 'campaigns.json')
+    await writeFile(prodSentinel, '[{"id":"prod"}]')
+
+    const sourcePath = join(testDir, 'tavern.mp3')
+    await writeFile(sourcePath, 'tavern-audio')
+
+    paths.userData = devUserData
+    const campaign = campaignWithPaths({ track: sourcePath, clip: '', sound: '' })
+    const result = await collectCampaignMedia(campaign)
+
+    expect(result.copiedFiles).toBe(1)
+    expect(result.pathUpdates[0]?.collectedPath.startsWith(devUserData)).toBe(true)
+    expect(result.pathUpdates[0]?.collectedPath.startsWith(prodUserData)).toBe(false)
+    expect(await readFile(prodSentinel, 'utf8')).toBe('[{"id":"prod"}]')
+  })
 })
