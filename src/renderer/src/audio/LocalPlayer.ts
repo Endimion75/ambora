@@ -14,6 +14,9 @@ export class LocalPlayer implements ITrackPlayer {
 
   constructor(private audioContext: AudioContext) {
     this.audio = new Audio()
+    // Request local-audio:// in CORS mode before assigning src so Chromium's
+    // MediaElementAudioSourceNode does not zero out cross-origin audio samples.
+    this.audio.crossOrigin = 'anonymous'
 
     this.audio.addEventListener('ended', () => {
       if (!this.disposed) this.endedCallback?.()

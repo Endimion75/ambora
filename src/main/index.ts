@@ -9,9 +9,8 @@ import {
   desktopCapturer,
   session,
 } from 'electron'
-import { createReadStream, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { Readable } from 'node:stream'
-import { extname, join } from 'path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'path'
 import { randomUUID } from 'node:crypto'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { AMBORA_FILE_FILTER } from '../shared/exportTypes'
@@ -30,7 +29,7 @@ import {
 } from './server'
 import { cancelLufsRequest, flushLufsCache, getLufs } from './lufsCache'
 import { probeAudioFile } from './audioProbe'
-import { tokenFromLocalAudioUrl } from '../shared/localAudioUrl'
+import { createLocalAudioProtocolHandler, resolveDesktopRendererTarget } from './localAudioProtocol'
 import { collectCampaignMedia } from './collectCampaignMedia'
 import { initAutoUpdate } from './autoUpdate'
 import type { Campaign, CollectMediaProgress } from '../shared/types'
@@ -41,33 +40,7 @@ let mainWindow: BrowserWindow | null = null
 const audioPathRegistry = new Map<string, string>()
 const audioTokenByPath = new Map<string, string>()
 
-// Map a file extension to a media MIME type so the renderer's <audio>
-// element / FFmpeg demuxer gets an accurate content type.
-function audioMimeForPath(filePath: string): string {
-  switch (extname(filePath).toLowerCase()) {
-    case '.mp3':
-      return 'audio/mpeg'
-    case '.m4a':
-    case '.aac':
-    case '.mp4':
-      return 'audio/mp4'
-    case '.flac':
-      return 'audio/flac'
-    case '.ogg':
-    case '.oga':
-      return 'audio/ogg'
-    case '.opus':
-      return 'audio/opus'
-    case '.wav':
-      return 'audio/wav'
-    case '.webm':
-      return 'audio/webm'
-    default:
-      return 'application/octet-stream'
-  }
-}
-
-function createWindow(serverPort: number): BrowserWindow {
+function createWindow(rendererUrl: string): BrowserWindow {
   // Create the browser window.
   const win = new BrowserWindow({
     title: `Ambora ${is.dev ? '(dev)' : `v${app.getVersion()}`}`,
@@ -97,14 +70,9 @@ function createWindow(serverPort: number): BrowserWindow {
   })
 
   // HMR for renderer base on electron-vite cli.
-  // Load the remote URL for development or the local html file for production.
-  // Production loads from the Express server so the renderer gets a proper
-  // HTTP origin that YouTube accepts for embedding (avoids error 153).
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    win.loadURL(`http://localhost:${serverPort}/desktop/`)
-  }
+  // Load the validated loopback dev URL or the local Express /desktop/ URL
+  // so the renderer gets a proper HTTP origin that YouTube accepts for embedding.
+  win.loadURL(rendererUrl)
 
   return win
 }
@@ -249,91 +217,6 @@ async function startup(): Promise<void> {
     optimizer.watchWindowShortcuts(window)
   })
 
-  // Serve local audio files via custom protocol so the renderer
-  // can load them regardless of its own origin (http:// in dev, file:// in prod).
-  protocol.handle('local-audio', (request) => {
-    // Present on every response, including errors: without it a fetch() caller
-    // sees a generic "Failed to fetch" instead of the real status.
-    // no-store: concurrent HTMLAudio / fetch consumers share a token path;
-    // caching by URL can poison a load after another consumer aborts.
-    const cors = {
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-store',
-    }
-
-    // Ignore ?r= nonce (and any other query) — identity is the path token only.
-    // See tokenFromLocalAudioUrl: with standard:true, Chromium may place the
-    // token in hostname for legacy /// URLs; canonical form is //media/<token>.
-    const token = tokenFromLocalAudioUrl(request.url)
-    const filePath = token ? audioPathRegistry.get(token) : undefined
-    if (!filePath) {
-      return new Response('Not found', { status: 404, headers: cors })
-    }
-
-    let fileSize: number
-    try {
-      fileSize = statSync(filePath).size
-    } catch {
-      return new Response('Not found', { status: 404, headers: cors })
-    }
-
-    const contentType = audioMimeForPath(filePath)
-    const toWebStream = (start: number, end: number): ReadableStream =>
-      Readable.toWeb(createReadStream(filePath, { start, end })) as unknown as ReadableStream
-
-    // Honor HTTP Range requests. Chromium's <audio> element / FFmpeg demuxer
-    // relies on range requests to seek and to progressively read the file;
-    // returning the whole file (200) for a range request causes intermittent
-    // PIPELINE_ERROR_READ ("data source error") on some files. See the media
-    // pipeline docs: a streamed media source MUST support 206 Partial Content.
-    const rangeHeader = request.headers.get('range')
-    if (rangeHeader) {
-      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
-      if (match && (match[1] !== '' || match[2] !== '')) {
-        let start: number
-        let end: number
-        if (match[1] === '') {
-          // Suffix range: last N bytes.
-          start = Math.max(0, fileSize - Number(match[2]))
-          end = fileSize - 1
-        } else {
-          start = Number(match[1])
-          end = match[2] === '' ? fileSize - 1 : Math.min(Number(match[2]), fileSize - 1)
-        }
-
-        if (start > end || start >= fileSize) {
-          return new Response('Range Not Satisfiable', {
-            status: 416,
-            headers: { ...cors, 'Content-Range': `bytes */${fileSize}` },
-          })
-        }
-
-        return new Response(toWebStream(start, end), {
-          status: 206,
-          headers: {
-            ...cors,
-            'Content-Type': contentType,
-            'Content-Length': String(end - start + 1),
-            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-            'Accept-Ranges': 'bytes',
-          },
-        })
-      }
-    }
-
-    // No (or unparseable) range: return the whole file, but advertise range
-    // support so the media pipeline knows it may seek on later requests.
-    return new Response(toWebStream(0, fileSize - 1), {
-      status: 200,
-      headers: {
-        ...cors,
-        'Content-Type': contentType,
-        'Content-Length': String(fileSize),
-        'Accept-Ranges': 'bytes',
-      },
-    })
-  })
-
   // System-audio capture backs the YouTube AGC, and Electron supports
   // `audio: 'loopback'` on Windows only. Registering this handler anywhere else
   // would let the renderer trigger an OS screen-recording prompt for a capture
@@ -360,12 +243,28 @@ async function startup(): Promise<void> {
 
   // Start the Express server first: in production the renderer loads from
   // http://localhost:<port>/desktop/, and the port it settled on has to reach
-  // the window, the pairing URL, and the QR code from one place.
+  // the local-audio CORS allowlist, the window, the pairing URL, and the QR code
+  // from one authoritative source.
   const serverInfo = await startServer()
+  const rendererTarget = resolveDesktopRendererTarget({
+    isDev: is.dev,
+    rendererUrlEnv: process.env['ELECTRON_RENDERER_URL'],
+    serverPort: serverInfo.port,
+  })
+
+  // Register custom protocol handler before creating any BrowserWindow so all
+  // renderer audio requests are served and strictly scoped to the desktop origin.
+  protocol.handle(
+    'local-audio',
+    createLocalAudioProtocolHandler({
+      trustedOrigin: rendererTarget.origin,
+      resolveFilePath: (token) => audioPathRegistry.get(token),
+    }),
+  )
 
   registerIpcHandlers(serverInfo)
 
-  mainWindow = createWindow(serverInfo.port)
+  mainWindow = createWindow(rendererTarget.url)
   setMainWindow(mainWindow)
   initAutoUpdate(() => mainWindow)
 
@@ -373,7 +272,7 @@ async function startup(): Promise<void> {
     // On macOS it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow(serverInfo.port)
+      mainWindow = createWindow(rendererTarget.url)
       setMainWindow(mainWindow)
     }
   })
@@ -394,11 +293,10 @@ try {
 if (profileConfigured) {
   // Register custom protocol for serving local audio files.
   // Must be called before app is ready.
-  // `corsEnabled` matters for the fetch() consumers (ambient clip decoding, LUFS
-  // analysis): the renderer has an http:// origin, so reading this scheme with
-  // fetch() is a cross-origin request. Without it Chromium blocks the request
-  // outright and the caller only sees "Failed to fetch". The <audio> element path
-  // is unaffected either way — media loads are no-cors.
+  // `corsEnabled` is required for both fetch() consumers (ambient/soundboard
+  // decoding) and CORS-mode <audio crossOrigin="anonymous"> music playback via
+  // MediaElementAudioSourceNode: the renderer has an http:// origin, so reads
+  // against local-audio:// are cross-origin and must pass CORS checks.
   protocol.registerSchemesAsPrivileged([
     {
       scheme: 'local-audio',

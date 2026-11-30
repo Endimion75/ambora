@@ -40,14 +40,19 @@ const { events, pathStore, browserWindowOptions, mockApp, mockProtocol, mockStar
       registerSchemesAsPrivileged: vi.fn(() => {
         events.push('registerSchemesAsPrivileged')
       }),
-      handle: vi.fn(),
+      handle: vi.fn((scheme: string) => {
+        events.push(`protocol.handle:${scheme}`)
+      }),
     }
 
-    const mockStartServer = vi.fn(async () => ({
-      port: 3100,
-      host: '127.0.0.1',
-      advertisedHost: '127.0.0.1',
-    }))
+    const mockStartServer = vi.fn(async () => {
+      events.push('startServer')
+      return {
+        port: 3100,
+        host: '127.0.0.1',
+        advertisedHost: '127.0.0.1',
+      }
+    })
 
     return { events, pathStore, browserWindowOptions, mockApp, mockProtocol, mockStartServer }
   })
@@ -59,11 +64,14 @@ vi.mock('electron', () => ({
   BrowserWindow: class {
     webContents = { setWindowOpenHandler: vi.fn(), send: vi.fn() }
     constructor(options: Record<string, unknown>) {
+      events.push('BrowserWindow:new')
       browserWindowOptions.push(options)
     }
     on = vi.fn()
     show = vi.fn()
-    loadURL = vi.fn()
+    loadURL = vi.fn((url: string) => {
+      events.push(`BrowserWindow:loadURL:${url}`)
+    })
     isDestroyed = vi.fn(() => false)
   },
   ipcMain: { handle: vi.fn(), on: vi.fn() },
@@ -224,5 +232,16 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     })
     expect(webPreferences.webSecurity).not.toBe(false)
     expect(String(webPreferences.preload)).toMatch(/preload[\\/]index\.js$/)
+
+    // Protocol handler must be registered after startServer() resolves the port
+    // and before BrowserWindow is constructed or loads the renderer URL.
+    const startServerIdx = events.indexOf('startServer')
+    const handleIdx = events.indexOf('protocol.handle:local-audio')
+    const windowIdx = events.indexOf('BrowserWindow:new')
+    const loadUrlIdx = events.findIndex((entry) => entry.startsWith('BrowserWindow:loadURL:'))
+    expect(startServerIdx).toBeGreaterThan(-1)
+    expect(handleIdx).toBeGreaterThan(startServerIdx)
+    expect(windowIdx).toBeGreaterThan(handleIdx)
+    expect(loadUrlIdx).toBeGreaterThan(windowIdx)
   })
 })

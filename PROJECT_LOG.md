@@ -11,7 +11,7 @@
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
-  - Electron `39.7.0`
+  - Electron `45.5.0` (exact pin; Chromium M156, embedded Node.js 24.x)
   - Vitest `4.0.18`
   - electron-vite `5.x` / Vite `7.3.8`
   - OS: Windows (Git `core.autocrlf=true`)
@@ -28,10 +28,10 @@
 | **Loopback QR code behaviour**        | In default development mode, `QRCodePanel` displays `http://127.0.0.1:<port>`.                                                                                                                                                                                                                                                                              | **Intentional limitation**: a loopback URL/QR code is intentionally inaccessible from physical phones on WiFi. It can be opened in a desktop browser on the host machine; physical phone testing requires explicit `AMBORA_DEV_ALLOW_LAN=1` opt-in.                                     |
 | **Auto-update dev guard**             | Keep `electron-updater`'s lazy `autoUpdater` getter unaccessed whenever `!isAutoUpdateSupported()` (`!app.isPackaged`), with defense-in-depth guards in `check()` and the `update:install` IPC handler.                                                                                                                                                     | Prevents `NsisUpdater` / `MacUpdater` / `AppImageUpdater` instantiation, network checks, or accidental updates to an installed production app.                                                                                                                                          |
 | **Packaged behaviour preservation**   | `app.isPackaged === true` path is a strict no-op for profile isolation and retains upstream `0.0.0.0:3000–3009` networking, branding, and auto-update config.                                                                                                                                                                                               | Avoids unintended changes to production builds until a dedicated packaging-identity task is planned.                                                                                                                                                                                    |
-| **Electron upgrade target**           | Approved future target is Electron `45.5.0`, with `44.11.6` as a fallback if a verified compatibility blocker arises during Stage 4.                                                                                                                                                                                                                        | Moves off EOL Electron 39 (`May 5, 2026`), resolves all Electron + `extract-zip` advisories, and maximises active support runway (through `Apr 27, 2027`).                                                                                                                              |
+| **Electron upgrade target**           | Upgraded to exact Electron `45.5.0` in Task 002-C2 (`44.11.6` remains the approved fallback only if a verified runtime compatibility blocker arises).                                                                                                                                                                                                       | Moves off EOL Electron 39 (`May 5, 2026`), resolves all 46 Electron + 2 `extract-zip` advisories (bringing `npm audit --omit=dev` to 0), and maximises active support runway (through `Apr 27, 2027`).                                                                                  |
 | **Unused dependency removal**         | Remove dependencies confirmed unused across the entire repository rather than retaining them (`uuid` and `@types/uuid` removed in Task 002-B; `@electron-toolkit/preload` removed in Task 002-C1).                                                                                                                                                          | Reduces supply-chain and vulnerability surface without affecting runtime or upstream maintainability.                                                                                                                                                                                   |
 | **Preload least-privilege & sandbox** | Removed unused `window.electron` exposure and non-context-isolated fallback; fail closed if `!process.contextIsolated`; replaced `node:crypto` with Web Crypto `randomUUID()` (+ `getRandomValues()` RFC 4122 v4 fallback); explicitly configured `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false` on main `BrowserWindow`.              | Eliminates unrestricted `ipcRenderer`, `process.env`, and `webFrame` exposure to the renderer (which loads external YouTube scripts), restores OS-level Chromium renderer sandboxing, and prepares preload for Electron 45's removal of Node shims.                                     |
-| **Future WebSocket origin policy**    | Stage 3 WebSocket hardening will enforce explicit trusted `Origin` and `Host` validation, rejecting missing `Origin` headers by default unless a legitimate client requirement is identified.                                                                                                                                                               | Prevents Cross-Site WebSocket Hijacking (CSWSH) and unauthorised local WebSocket clients without introducing complex authentication.                                                                                                                                                    |
+| **Future WebSocket origin policy**    | Stage 3 WebSocket hardening will enforce explicit trusted `Origin` and `Host` validation, rejecting missing `Origin` headers by default unless a legitimate client requirement is identified.                                                                                                                                                               | Mitigates browser-based Cross-Site WebSocket Hijacking (CSWSH) without introducing complex authentication; `Origin` validation does not authenticate arbitrary (non-browser) clients.                                                                                                   |
 | **LAN auth & audit pragmatism**       | Defer LAN authentication design until remote security hardening and LAN testing are complete. Do not pursue a zero-vulnerability audit score at the expense of stability (no `--force`, `--legacy-peer-deps`, unapproved overrides, or `electron-builder` downgrades).                                                                                      | Keeps Ambora practical as a local tabletop RPG audio manager and prevents risky toolchain churn.                                                                                                                                                                                        |
 
 ## 4. Independent Review & Task History
@@ -218,3 +218,197 @@ Remaining limitations:
 - OS-level sandbox enforcement not independently measured.
 - Task 002-C1 accepted.
 - Next task: 002-C2 - Electron runtime upgrade.
+
+### Task 002-C2 — Electron Runtime Upgrade (`39.7.0 → 45.5.0`) (2026-11-30)
+
+- **Scope**: Upgraded Electron from `39.7.0` to exact `45.5.0` (Chromium M156, embedded Node.js 24.x, supported through Apr 27, 2027) with zero application source-code changes; preserved all Task 001, 002-B, and 002-C1 safeguards (`sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `backgroundThrottling: false`, and the 21-key scoped `window.api` bridge comprising 20 methods and 1 property `platform`).
+- **Exact dependency changes (`package.json` & `package-lock.json`)**:
+  - Direct: `electron` `"^39.2.6"` (`39.7.0`) → exact `"45.5.0"` (`45.5.0`). All other direct dependencies unchanged.
+  - Changed transitive: `@electron/get` `2.0.3 → 5.1.0`.
+  - Added transitives (6): `@electron-internal/extract-zip@1.0.10`, `@electron/get/node_modules/env-paths@3.0.0`, `@electron/get/node_modules/semver@7.8.6`, `@electron/get/node_modules/undici@7.30.2`, `electron/node_modules/@types/node@24.19.4`, `electron/node_modules/undici-types@7.24.6`.
+  - Removed transitives (7): vulnerable `extract-zip@2.0.1` and its subtree (`yauzl@2.10.0`, `@types/yauzl@2.10.3`, `fd-slicer@1.1.0`, `pend@1.2.0`, `buffer-crc32@0.2.13`, `fs-extra@8.1.0`).
+- **Compatibility assessment**:
+  - Verified statically/via build: `electron@45.5.0` supports host Node `>=22.12.0` (`22.23.5` installed) and Windows 10 x64; nested `@types/node@24.19.4` inside `electron` caused zero conflicts with root `@types/node@22.19.13` (`npm run typecheck` passed cleanly); `electron-vite@5.0.0`, `vite@7.3.8`, `electron-builder@26.18.0` (`@electron/rebuild` verified `electronVersion=45.5.0`), and `electron-updater@6.8.11` are compatible; `out/preload/index.js` uses only `require("electron")` (compatible with Electron 45's native `EventEmitter` on `ipcRenderer` and removal of `events`/`timers`/`url`/`Buffer`/`setImmediate` shims).
+  - Note on lazy binary download: Electron 42+ removed the npm `postinstall` binary download; `node_modules/electron/dist/electron.exe` is fetched lazily on first `npm run dev` launch (or via `npx install-electron`), requiring internet access on first run.
+  - Note for Task 002-D: Electron 45 reports screen/window/tab capture to `session.setPermissionRequestHandler()` as `'display-capture'` instead of `'media'`; currently no permission handler is registered, so Windows `YouTubeAGC` is unaffected in 002-C2, but Task 002-D's permission handler must explicitly allow `'display-capture'` for Ambora's desktop origin on Windows.
+- **Before-and-after audit results**:
+  - `npm audit --omit=dev --json` (prod): **2 total** (0 Crit, 2 High, 0 Mod, 0 Low) → **0 total (0 Crit, 0 High, 0 Mod, 0 Low)** — all 46 Electron advisories and both `extract-zip` advisories resolved.
+  - `npm audit --json` (full): **10 total** (1 Crit, 2 High, 7 Mod, 0 Low) → **8 total** (1 Crit, 0 High, 7 Mod, 0 Low).
+- **Remaining vulnerabilities (dev/build only; zero shipped runtime impact)**:
+  - `vitest@4.0.18` (1 Crit, 1 Mod via `@vitest/mocker`): dev-only headless test runner; deferred due to host `npm@10.9.9` Arborist `#loadPeerSet` bug.
+  - `minimatch` `GHSA-g3hv-75wg-m249` + 5 propagated `electron-builder` packages (6 Mod): build/packaging-time only; no compatible upstream fix in `electron-builder@26.18.0`.
+- **Automated verification (Task 002-C2)**:
+  - `npm ci`: Pass (clean reinstall, 849 packages, `@electron/rebuild` verified `electronVersion=45.5.0 arch=x64`).
+  - Installed `node_modules/electron`: Verified exact `45.5.0`.
+  - `npm run test`: **33 files, 309 passed** (all Task 001 & 002-C1 tests pass).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, 16,168 pre-existing Windows CRLF `prettier/prettier` warnings (**0 non-CRLF warnings**).
+  - `npm run build`: **Pass** (`out/main/index.js` `58.08 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - Compiled bundles verified: `out/preload/index.js` (91 lines, `require("electron")` only, zero Node built-ins/shims, fail-closed `!process.contextIsolated`); `out/main/index.js` (`sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `backgroundThrottling: false` at lines 1510–1513; Task 001 bootstrap order intact: `configureRuntimeProfile()` at 1731 → `app.exit(1)` at 1735 → `registerSchemesAsPrivileged` at 1738 → `whenReady` at 1753; lazy `getDataPaths()` at 361; guarded `isAutoUpdateSupported` at 1431–1456).
+- **Known limitations & required manual runtime verification (Electron not launched during task)**:
+  - Mocked unit tests do not establish live Electron 45 / Chromium M156 / embedded Node 24 runtime behaviour. Owner must verify first-launch lazy Electron binary download, isolated `ambora-dev` startup, DevTools security checks (21-key `window.api`, no `window.electron`), `local-audio://` Range streaming/seeking, drag-drop & file-picker (`webUtils.getPathForFile`), `Collect Media` (Web Crypto UUID + native `EventEmitter` progress/cleanup), YouTube IFrame playback/autoplay, Windows WASAPI loopback `YouTubeAGC`, desktop browser remote control, and zero writes to production profile.
+
+### Task 002-C2-R2 — Secure Local Music CORS Compatibility Fix (2026-11-30)
+
+- **Runtime symptoms (confirmed during Task 002-C2 manual testing)**:
+  - Following the Electron `39.7.0 → 45.5.0` upgrade, local MP3 and WAV music tracks played silently while Chromium DevTools repeatedly logged `"MediaElementAudioSource outputs zeroes due to CORS access restrictions for <URL>"`.
+  - Ambient layers, the soundboard, music playback timers, LUFS gain display, and YouTube playback + Windows loopback AGC all continued working; changing crossfade duration did not resolve the silence.
+- **Root-cause analysis**:
+  - **Confirmed cause**: `LocalPlayer` (`src/renderer/src/audio/LocalPlayer.ts`) created `new Audio()` without setting `crossOrigin = 'anonymous'` prior to assigning `local-audio://media/<token>` and routing the element through `AudioContext.createMediaElementSource()`. Because the desktop renderer origin (`http://127.0.0.1:5173` in dev or `http://localhost:<port>` in packaged mode) differs from `local-audio://media`, Chromium fetched the media in `no-cors` mode, tainted the media element, and zeroed `MediaElementAudioSourceNode` output. `AmbientEngine` and `SoundboardEngine` were unaffected because they load audio via `fetch()` (CORS mode by default) + `decodeAudioData()` + `AudioBufferSourceNode`.
+  - **Unverified attribution**: While Electron 45 / Chromium M156 tightened or changed cross-origin custom-scheme media tainting behaviour relative to Electron 39.7.0, we did **not** bisect Electron/Chromium commits and therefore do not attribute this regression to a specific Electron security advisory (such as `GHSA-v3j7-r9gq-3gjw`).
+- **Implementation changes** (Electron `45.5.0` preserved; zero dependency changes):
+  - `src/renderer/src/audio/LocalPlayer.ts`: Set `this.audio.crossOrigin = 'anonymous'` in the constructor immediately after `new Audio()`, before any `src` assignment or `load()`.
+  - `src/renderer/src/lib/utils.ts`: Set `audio.crossOrigin = 'anonymous'` in `getLocalFileDuration()` before assigning `audio.src = localAudioUrl(token)`.
+  - `src/main/localAudioProtocol.ts` (new):
+    - Added `resolveDesktopRendererTarget()` to derive the desktop renderer URL and exact trusted origin from the actual application-controlled configuration, validating that `ELECTRON_RENDERER_URL` in dev uses `http:` on a loopback host (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials, or falling back to `http://localhost:<serverPort>/desktop/`.
+    - Extracted `audioMimeForPath()` and implemented `createLocalAudioProtocolHandler()` with exact trusted-origin CORS validation, strict HTTP method restriction, and zero-read preflight/rejection guards.
+  - `src/main/index.ts`:
+    - Removed wildcard `'Access-Control-Allow-Origin': '*'` handler and inline `audioMimeForPath()`.
+    - Derived `rendererTarget = resolveDesktopRendererTarget(...)` after `await startServer()`, registered `protocol.handle('local-audio', createLocalAudioProtocolHandler(...))` **before** `createWindow(rendererTarget.url)`, and passed `rendererTarget.url` directly to `win.loadURL()` so protocol trust and window loading share a single source of truth.
+    - Updated the stale comment above `protocol.registerSchemesAsPrivileged` to reflect CORS-enabled media loading.
+  - Tests:
+    - Added `tests/unit/localAudioProtocol.test.ts` (13 tests covering loopback URL/origin validation, wildcard rejection, `403` before token/FS access on missing or untrusted `Origin`, `204` `OPTIONS` preflight without FS access, `405` disallowed methods without FS access, `200` MP3/WAV exact-origin headers, `206`/`416` Range streaming, `HEAD` without opening streams, `404` on unknown/missing/directory targets, zero-byte files, and MIME mapping).
+    - Added `tests/unit/localAudioCors.test.ts` (2 tests verifying `crossOrigin = 'anonymous'` is set before `src` and `load()` in both `LocalPlayer` and `getLocalFileDuration()`).
+    - Updated `tests/unit/startupBootstrap.test.ts` to verify `startServer` → `protocol.handle:local-audio` → `BrowserWindow:new` → `BrowserWindow:loadURL` ordering.
+- **Security considerations**:
+  - Preserves Electron `45.5.0`, `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, default `webSecurity: true`, and Task 001 fail-closed development profile isolation (`configureRuntimeProfile()` → `app.exit(1)`).
+  - Never uses wildcard `Access-Control-Allow-Origin: *` and never reflects arbitrary incoming `Origin` headers; validates `request.headers.get('origin') === trustedOrigin` before token lookup or filesystem access, rejecting untrusted or missing origins with `403` (`Vary: Origin`, `Cache-Control: no-store`, no `Access-Control-Allow-Origin`).
+  - Explicitly allows only `GET`, `HEAD`, and `OPTIONS`: `OPTIONS` preflight returns `204` without reading files, unsupported methods return `405` (`Allow: GET, HEAD, OPTIONS`) without reading files, and `HEAD` returns metadata headers without opening a read stream.
+  - Preserves streaming, MIME types, Range `206`/`416` responses, seeking, error responses, and `Cache-Control: no-store`.
+  - CORS origin validation is a browser-enforced origin boundary and does **not** serve as authentication or replace Ambora's opaque-token `audioPathRegistry` resource-access control.
+- **Automated verification (Task 002-C2-R2)**:
+  - `npm run test`: **35 files, 324 passed** (all 309 existing tests + 15 new regression/security tests).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** across the repository, and **0 total warnings** on `src/main/index.ts`, `src/main/localAudioProtocol.ts`, `tests/unit/localAudioProtocol.test.ts`, `tests/unit/localAudioCors.test.ts`, and `tests/unit/startupBootstrap.test.ts`.
+  - `npm run build`: **Pass** (`out/main/index.js` `61.55 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - Compiled bundle & environment checks:
+    - `node_modules/electron/package.json`: verified `45.5.0`; `package.json` and `package-lock.json` unchanged from Task 002-C2.
+    - `out/main/index.js`: single `Access-Control-Allow-Origin: trustedOrigin` (line 1301, zero `*` wildcards), zero `AMBORA_DEV_PORT`, `sandbox: true` / `contextIsolation: true` / `nodeIntegration: false` / `backgroundThrottling: false` (lines 1661–1664), `startServer()` (1805) → `resolveDesktopRendererTarget()` (1806) → `protocol.handle("local-audio", ...)` (1811) → `createWindow(rendererTarget.url)` (1819), and Task 001 bootstrap intact (`configureRuntimeProfile()` at 1831 → `app.exit(1)` at 1835 → `registerSchemesAsPrivileged` at 1838 → `whenReady` at 1853).
+    - `out/preload/index.js` (91 lines): unchanged (`require("electron")` only, zero Node built-ins/shims, 21-key `window.api`, fail-closed `!process.contextIsolated`).
+- **Remaining runtime verification (pending owner acceptance — Electron not launched during task)**:
+  - Verify audible local MP3 and WAV music playback, seeking (`206` Range), crossfading, LUFS normalisation, duration probing (`getLocalFileDuration`), ambient layers, soundboard, YouTube playback + Windows loopback AGC, DevTools console clean of CORS/zeroing warnings, and DevTools security checks under Electron `45.5.0` in the isolated `ambora-dev` profile.
+  - Because missing `Origin` headers are strictly rejected (`403`) with no permissive fallback, if Chromium M156 ever omits `Origin` on any legitimate media or Range seek request, report that runtime observation rather than relaxing the origin check.
+
+### Task 002-C2-R3 & R4 — Runtime Diagnostics and Trusted `request.initiatorOrigin` Validation (2026-11-30)
+
+- **Confirmed runtime findings (Task 002-C2-R3 diagnostics)**:
+  - Temporary redacted diagnostics (`[local-audio:diag]`, emitting no audio tokens, full URLs, or file paths) confirmed that all four legitimate local-audio requests under Electron `45.5.0` arrived with: `trustedOrigin: "http://127.0.0.1:5173"`, `receivedOrigin: null`, `referrerOrigin: "http://127.0.0.1:5173"`, `mode: "cors"`, `method: "GET"`, `hasRange: true`, `status: 403`, `rejectionReason: "missing-origin"`.
+  - Requiring an HTTP `Origin` header on every `local-audio://` request is therefore incompatible with legitimate media requests in this runtime.
+- **Verified Electron 45.5.0 API**:
+  - Inspected installed `node_modules/electron/electron.d.ts` (lines 12287–12299, `electron@45.5.0`): `protocol.handle()` attaches browser-provided `request.initiatorOrigin` (`<origin>`, `'null'` for an opaque origin, or absent for browser-initiated requests), which unlike `request.referrer` is not controlled by the requesting page. Because Electron's `GlobalRequest` typedef aliases standard `Request` without declaring `initiatorOrigin`, `src/main/localAudioProtocol.ts` defines `LocalAudioProtocolRequest = Request & { initiatorOrigin?: string | null }`.
+- **Revised validation design (Task 002-C2-R4)**:
+  - `src/main/localAudioProtocol.ts`:
+    - Uses `request.initiatorOrigin` as the primary, authoritative origin validation check against exact `trustedOrigin`, before any token lookup or filesystem access.
+    - Rejects missing/empty/null initiators (`missing-initiator-origin`), opaque `'null'` initiators (`opaque-initiator-origin`), and untrusted initiators (`untrusted-initiator-origin`) with `403 Forbidden` (`Cache-Control: no-store`, `Vary: Origin`, no `Access-Control-Allow-Origin`).
+    - When `request.initiatorOrigin === trustedOrigin`, allows an absent HTTP `Origin` header (as sent by Chromium's media pipeline) and allows a matching HTTP `Origin` header, while still rejecting any conflicting HTTP `Origin` header (`conflicting-origin-header`, including `'null'` or `''`) with `403` before token lookup or filesystem access.
+    - Never reconstructs or derives trust from `Referer`, HTTP `Origin`, or renderer-supplied values.
+    - Preserves `crossOrigin = 'anonymous'`, exact `Access-Control-Allow-Origin: <trustedOrigin>`, opaque-token `audioPathRegistry` validation, `GET`/`HEAD`/`OPTIONS` restrictions, Range `206`/`416` streaming, Electron `45.5.0`, sandboxing/context isolation/`webSecurity`, and Task 001 profile/loopback isolation.
+    - Extended temporary `[local-audio:diag]` logging to include `initiatorOrigin` (kept until runtime acceptance succeeds).
+  - `tests/unit/localAudioProtocol.test.ts`: Updated and expanded to 15 tests covering trusted initiator with no `Origin` header, trusted initiator with matching `Origin` header, trusted initiator with conflicting `Origin` header, untrusted initiator with trusted `Origin` header, missing/null/empty/opaque initiators, forged trusted `Referer`, pre-FS rejection (`resolveFilePath`/`statSync`/`createReadStream` uncalled), diagnostic `initiatorOrigin` + redaction checks, and existing Range/`HEAD`/`OPTIONS`/`405`/`404`/zero-byte/MIME behaviour.
+- **Automated verification (Task 002-C2-R4)**:
+  - `npm run test`: **35 files, 326 passed**.
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** across the repository, and **0 total warnings** on `src/main/localAudioProtocol.ts` and `tests/unit/localAudioProtocol.test.ts`.
+  - `npm run build`: **Pass** (`out/main/index.js` `64.01 kB`, `out/preload/index.js` `3.62 kB`, renderer clean).
+- **Next step (owner runtime verification)**:
+  - Restart Ambora (`npm run dev`), test music (MP3/WAV + crossfade + LUFS), ambient, and soundboard playback separately, confirm `[local-audio:diag]` reports `initiatorOrigin: "http://127.0.0.1:5173"` with `200`/`206` responses and clean DevTools console, then remove the temporary `[local-audio:diag]` logging once runtime acceptance passes.
+
+### Task 002-C2-R5 — Final Diagnostic Cleanup & Runtime Acceptance (2026-11-30)
+
+- **Review & runtime acceptance**:
+  - Independent ChatGPT source-code review: **PASS**.
+  - Owner successfully completed all focused runtime compatibility tests under Electron `45.5.0` (isolated `ambora-dev` profile), covering local MP3 and WAV music playback, ambient layers, soundboard, crossfading, LUFS normalisation, and local file import.
+  - Manual seeking test is not required because no user-facing seeking control has been identified in Ambora; HTTP Range `206`/`416` streaming support remains preserved and covered by unit tests for Chromium's media demuxer.
+- **Cleanup changes** (zero changes to origin validation, CORS responses, opaque-token access controls, streaming, playback, or dependencies):
+  - `src/main/localAudioProtocol.ts`: Removed temporary `[local-audio:diag]` logging and diagnostic-only helpers (`extractOriginOnly()`, `logLocalAudioDiagnostic()`) while keeping identical `request.initiatorOrigin` + conflicting-`Origin`-header validation.
+  - `tests/unit/localAudioProtocol.test.ts`: Removed the single diagnostic-only unit test while preserving all 14 functional and security tests.
+  - `PROJECT_LOG.md`: Recorded runtime acceptance, updated Development Lesson 001 to reflect verified runtime `initiatorOrigin` support, corrected the future WebSocket origin policy wording (origin validation mitigates browser-based cross-site attacks and does not authenticate arbitrary clients), and clarified the absence of a user-facing seeking control.
+- **Automated verification (Task 002-C2-R5)**:
+  - `npm run test`: **35 files, 325 passed** (exact expected reduction of 1 diagnostic-only test from 326).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** repository-wide, and **0 total warnings** on `src/main/localAudioProtocol.ts` and `tests/unit/localAudioProtocol.test.ts`.
+  - `npm run build`: **Pass** (`out/main/index.js` `61.79 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only the pre-existing `youtube-api.ts` chunk warning).
+  - Compiled bundle verified: zero `[local-audio:diag]`, `logLocalAudioDiagnostic`, or `extractOriginOnly` references in `out/main/index.js`; single exact `Access-Control-Allow-Origin: trustedOrigin` header retained.
+- **Remaining limitations**:
+  - Packaged production build (`http://localhost:<port>/desktop/` origin) has not yet been smoke-tested on Electron `45.5.0`.
+  - Physical iPhone remote testing remains deferred (loopback dev isolation and browser HTTPS-only protection).
+  - OS-level Chromium sandbox enforcement and production read isolation have not been independently measured with external OS tooling.
+  - Stage 3 hardening (WebSocket `Origin`/`Host` validation, `shell.openExternal` URL allowlist, IPC validation, and `'display-capture'`-aware permission handlers) remains pending.
+
+## Development Lesson 001 - Validate Before Implementing
+
+Date: 2026-11-30
+Origin: Task 002-C2 - Electron runtime upgrade
+
+### What happened
+
+Following the Electron 45 upgrade, local music playback
+became silent due to Web Audio CORS restrictions.
+
+The initial compatibility fix introduced strict HTTP Origin
+header validation without first verifying which request
+properties Electron actually exposes at runtime.
+
+All automated tests passed, but legitimate audio requests
+were rejected because the Origin header was absent.
+
+A subsequent investigation identified `request.initiatorOrigin`
+as the appropriate Electron 45 native mechanism, and focused
+runtime testing verified that Electron provides `initiatorOrigin`
+reliably for local music (MP3 and WAV), ambient, soundboard,
+crossfading, LUFS normalisation and local file import.
+
+### Lessons learned
+
+- Version-specific official documentation must be reviewed
+  before designing compatibility fixes.
+- Investigate native framework APIs before implementing
+  alternative solutions.
+- Explicitly identify and validate technical assumptions.
+- Mocked unit tests cannot establish actual runtime behaviour.
+- Gather diagnostic evidence before attempting corrections.
+- Separate compatibility fixes from security hardening where
+  practical to reduce the number of variables.
+- Independent AI reviews must challenge assumptions, not
+  merely review implementation quality.
+- Avoid unnecessary implementation cycles that consume
+  owner time and AI usage credits.
+
+### Mandatory workflow for future development tasks
+
+1. RESEARCH
+   Review official documentation for the exact installed
+   library versions, relevant breaking changes and native APIs.
+
+2. INVESTIGATE
+   Examine the existing implementation and establish the
+   actual problem before proposing modifications.
+
+3. VALIDATE
+   Identify assumptions and verify critical runtime behaviour
+   through targeted diagnostics or minimal experiments.
+
+4. DESIGN
+   Compare available approaches and justify the smallest
+   suitable solution, including security implications.
+
+5. IMPLEMENT
+   Make focused changes supported by the collected evidence.
+
+6. VERIFY
+   Perform automated tests, independent review where warranted,
+   and actual runtime acceptance testing.
+
+7. DOCUMENT
+   Record decisions, evidence, limitations and lessons learned.
+
+### Definition of done
+
+Passing automated tests alone is not sufficient for accepting
+changes that depend on external library runtime behaviour.
+
+Distinguish between verified facts, assumptions, hypotheses
+and unresolved uncertainties throughout the development process.
+
+This workflow applies to both implementation agents and
+independent reviewers.
