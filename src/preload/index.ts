@@ -1,6 +1,4 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { randomUUID } from 'node:crypto'
-import { electronAPI } from '@electron-toolkit/preload'
 import type {
   Campaign,
   LoadCampaignsResult,
@@ -13,6 +11,24 @@ import type {
   RemoteClientInfo,
 } from '../shared/types'
 import type { AudioProbeResult, LufsAnalyzeResult } from '../shared/audioTools'
+
+/**
+ * Generate a cryptographically secure RFC 4122 v4 UUID using only Web Crypto
+ * APIs so the preload script requires no Node.js built-in modules or shims
+ * under `sandbox: true` (including Electron 45+).
+ */
+function createRequestId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+
+  const bytes = new Uint8Array(16)
+  globalThis.crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
 
 // Custom APIs for renderer
 const api = {
@@ -42,7 +58,7 @@ const api = {
     campaign: Campaign,
     onProgress: (progress: CollectMediaProgress) => void,
   ): Promise<CollectCampaignMediaResult> => {
-    const requestId = randomUUID()
+    const requestId = createRequestId()
     const handler = (
       _event: Electron.IpcRendererEvent,
       message: { requestId: string; progress: CollectMediaProgress },
@@ -110,19 +126,9 @@ const api = {
   },
 }
 
-// Use `contextBridge` APIs to expose Electron APIs to
-// renderer only if context isolation is enabled, otherwise
-// just add to the DOM global.
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  // @ts-ignore (define in dts)
-  window.electron = electronAPI
-  // @ts-ignore (define in dts)
-  window.api = api
+// Expose only the scoped Ambora API and fail closed if context isolation is disabled.
+if (!process.contextIsolated) {
+  throw new Error('Context isolation must be enabled to expose the Ambora preload API')
 }
+
+contextBridge.exposeInMainWorld('api', api)

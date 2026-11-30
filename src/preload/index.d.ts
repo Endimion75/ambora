@@ -1,4 +1,3 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
 import type {
   Campaign,
   LoadCampaignsResult,
@@ -43,7 +42,6 @@ interface AmboraAPI {
 
 declare global {
   interface Window {
-    electron: ElectronAPI
     api: AmboraAPI
   }
 }

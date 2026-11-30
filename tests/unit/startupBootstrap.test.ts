@@ -3,52 +3,69 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const { events, pathStore, mockApp, mockProtocol } = vi.hoisted(() => {
-  const events: string[] = []
-  const pathStore = new Map<string, string>()
+const { events, pathStore, browserWindowOptions, mockApp, mockProtocol, mockStartServer } =
+  vi.hoisted(() => {
+    const events: string[] = []
+    const pathStore = new Map<string, string>()
+    const browserWindowOptions: Array<Record<string, unknown>> = []
 
-  const mockApp = {
-    isPackaged: false,
-    isReady: vi.fn(() => false),
-    getPath: vi.fn((name: string) => {
-      events.push(`getPath:${name}`)
-      return pathStore.get(name) ?? ''
-    }),
-    setPath: vi.fn((name: string, value: string) => {
-      events.push(`setPath:${name}`)
-      pathStore.set(name, value)
-    }),
-    whenReady: vi.fn(() => {
-      events.push('whenReady')
-      return new Promise<void>(() => {
-        // Keep pending during module-bootstrap ordering tests so startup() does not launch windows.
-      })
-    }),
-    on: vi.fn((event: string) => {
-      events.push(`on:${event}`)
-    }),
-    exit: vi.fn((code: number) => {
-      events.push(`exit:${code}`)
-    }),
-    quit: vi.fn(),
-    getVersion: vi.fn(() => '0.10.0'),
-  }
+    const mockApp = {
+      isPackaged: false,
+      isReady: vi.fn(() => false),
+      getPath: vi.fn((name: string) => {
+        events.push(`getPath:${name}`)
+        return pathStore.get(name) ?? ''
+      }),
+      setPath: vi.fn((name: string, value: string) => {
+        events.push(`setPath:${name}`)
+        pathStore.set(name, value)
+      }),
+      whenReady: vi.fn(() => {
+        events.push('whenReady')
+        return new Promise<void>(() => {
+          // Keep pending during module-bootstrap ordering tests so startup() does not launch windows.
+        })
+      }),
+      on: vi.fn((event: string) => {
+        events.push(`on:${event}`)
+      }),
+      exit: vi.fn((code: number) => {
+        events.push(`exit:${code}`)
+      }),
+      quit: vi.fn(),
+      getVersion: vi.fn(() => '0.10.0'),
+    }
 
-  const mockProtocol = {
-    registerSchemesAsPrivileged: vi.fn(() => {
-      events.push('registerSchemesAsPrivileged')
-    }),
-    handle: vi.fn(),
-  }
+    const mockProtocol = {
+      registerSchemesAsPrivileged: vi.fn(() => {
+        events.push('registerSchemesAsPrivileged')
+      }),
+      handle: vi.fn(),
+    }
 
-  return { events, pathStore, mockApp, mockProtocol }
-})
+    const mockStartServer = vi.fn(async () => ({
+      port: 3100,
+      host: '127.0.0.1',
+      advertisedHost: '127.0.0.1',
+    }))
+
+    return { events, pathStore, browserWindowOptions, mockApp, mockProtocol, mockStartServer }
+  })
 
 vi.mock('electron', () => ({
   app: mockApp,
   protocol: mockProtocol,
   shell: { openExternal: vi.fn() },
-  BrowserWindow: class {},
+  BrowserWindow: class {
+    webContents = { setWindowOpenHandler: vi.fn(), send: vi.fn() }
+    constructor(options: Record<string, unknown>) {
+      browserWindowOptions.push(options)
+    }
+    on = vi.fn()
+    show = vi.fn()
+    loadURL = vi.fn()
+    isDestroyed = vi.fn(() => false)
+  },
   ipcMain: { handle: vi.fn(), on: vi.fn() },
   net: { fetch: vi.fn() },
   dialog: { showErrorBox: vi.fn(), showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
@@ -67,7 +84,7 @@ vi.mock('../../resources/icon.png?asset', () => ({
 }))
 
 vi.mock('../../src/main/server', () => ({
-  startServer: vi.fn(),
+  startServer: mockStartServer,
   stopServer: vi.fn(),
   broadcastToClients: vi.fn(),
   updateCachedState: vi.fn(),
@@ -109,6 +126,7 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     vi.clearAllMocks()
     vi.resetModules()
     events.length = 0
+    browserWindowOptions.length = 0
 
     tempRoot = mkdtempSync(join(tmpdir(), 'ambora-bootstrap-test-'))
     fakeAppData = join(tempRoot, 'AppData')
@@ -185,5 +203,26 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'on:before-quit',
       'on:window-all-closed',
     ])
+  })
+
+  it('configures main BrowserWindow with sandbox, contextIsolation, and nodeIntegration disabled', async () => {
+    mockApp.whenReady.mockImplementationOnce(() => {
+      events.push('whenReady')
+      return Promise.resolve()
+    })
+
+    await import('../../src/main/index')
+    await new Promise<void>((resolveTick) => setImmediate(resolveTick))
+
+    expect(browserWindowOptions).toHaveLength(1)
+    const webPreferences = browserWindowOptions[0].webPreferences as Record<string, unknown>
+    expect(webPreferences).toMatchObject({
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    })
+    expect(webPreferences.webSecurity).not.toBe(false)
+    expect(String(webPreferences.preload)).toMatch(/preload[\\/]index\.js$/)
   })
 })
