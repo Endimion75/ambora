@@ -7,13 +7,13 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/profile-isolation`
+- **Active Branch**: `dev/security-maintenance` (branched from Task 001 commit `8dbc926`)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
   - Electron `39.7.0`
   - Vitest `4.0.18`
-  - electron-vite `5.x` / Vite `7.3.1`
+  - electron-vite `5.x` / Vite `7.3.8`
   - OS: Windows (Git `core.autocrlf=true`)
 
 ## 3. Development Decisions & Rationale
@@ -28,6 +28,10 @@
 | **Loopback QR code behaviour**      | In default development mode, `QRCodePanel` displays `http://127.0.0.1:<port>`.                                                                                                                                                                                                                                                                              | **Intentional limitation**: a loopback URL/QR code is intentionally inaccessible from physical phones on WiFi. It can be opened in a desktop browser on the host machine; physical phone testing requires explicit `AMBORA_DEV_ALLOW_LAN=1` opt-in.                                     |
 | **Auto-update dev guard**           | Keep `electron-updater`'s lazy `autoUpdater` getter unaccessed whenever `!isAutoUpdateSupported()` (`!app.isPackaged`), with defense-in-depth guards in `check()` and the `update:install` IPC handler.                                                                                                                                                     | Prevents `NsisUpdater` / `MacUpdater` / `AppImageUpdater` instantiation, network checks, or accidental updates to an installed production app.                                                                                                                                          |
 | **Packaged behaviour preservation** | `app.isPackaged === true` path is a strict no-op for profile isolation and retains upstream `0.0.0.0:3000–3009` networking, branding, and auto-update config.                                                                                                                                                                                               | Avoids unintended changes to production builds until a dedicated packaging-identity task is planned.                                                                                                                                                                                    |
+| **Electron upgrade target**         | Approved future target is Electron `45.5.0`, with `44.11.6` as a fallback if a verified compatibility blocker arises during Stage 4.                                                                                                                                                                                                                        | Moves off EOL Electron 39 (`May 5, 2026`), resolves all Electron + `extract-zip` advisories, and maximises active support runway (through `Apr 27, 2027`).                                                                                                                              |
+| **Unused dependency removal**       | Remove dependencies confirmed unused across the entire repository rather than retaining them (`uuid` and `@types/uuid` removed in Task 002-B; `@electron-toolkit/preload` deferred to Stage 2 preload isolation).                                                                                                                                           | Reduces supply-chain and vulnerability surface without affecting runtime or upstream maintainability.                                                                                                                                                                                   |
+| **Future WebSocket origin policy**  | Stage 3 WebSocket hardening will enforce explicit trusted `Origin` and `Host` validation, rejecting missing `Origin` headers by default unless a legitimate client requirement is identified.                                                                                                                                                               | Prevents Cross-Site WebSocket Hijacking (CSWSH) and unauthorised local WebSocket clients without introducing complex authentication.                                                                                                                                                    |
+| **LAN auth & audit pragmatism**     | Defer LAN authentication design until remote security hardening and LAN testing are complete. Do not pursue a zero-vulnerability audit score at the expense of stability (no `--force`, `--legacy-peer-deps`, unapproved overrides, or `electron-builder` downgrades).                                                                                      | Keeps Ambora practical as a local tabletop RPG audio manager and prevents risky toolchain churn.                                                                                                                                                                                        |
 
 ## 4. Independent Review & Task History
 
@@ -114,7 +118,48 @@ Remaining limitations:
 - Fork packaging identity must be separated before installation.
 - Window title should distinguish development from production.
 
-## 8. AI Development Strategy
+## 8. Task 002-A & 002-B — Security Assessment & Stage 1 Compatible Dependency Updates (2026-11-30)
+
+### Task 002-A — Security & Dependency Assessment (Approved with Amendments)
+
+- Produced prioritised 4-stage security maintenance plan covering dependency advisories, Electron upgrade path (`39.7.0 → 45.5.0`, fallback `44.11.6`), preload/sandbox hardening, main-process/IPC/protocol/remote hardening, and regression testing.
+- Approved Stage 1 execution only; Stages 2–4 remain gated on explicit approval.
+
+### Task 002-B — Stage 1 Compatible Non-Major Dependency Updates
+
+- **Direct dependency updates (`package.json`)**:
+  - `express`: `^5.2.1` (`5.2.1`) → `^5.3.0` (`5.3.0`)
+  - `ws`: `^8.19.0` (`8.19.0`) → `^8.23.1` (`8.23.1`)
+  - `electron-updater`: `^6.8.10` (`6.8.10`) → `^6.8.11` (`6.8.11`)
+  - `vite`: `^7.2.6` (`7.3.1`) → `^7.3.8` (`7.3.8`)
+  - `electron-builder`: `^26.16.1` (`26.16.1`) → `^26.18.0` (`26.18.0`)
+  - `eslint`: `^9.39.1` (`9.39.3`) → `^9.39.5` (`9.39.5`)
+  - **Removed unused**: `uuid` (`13.0.0`) and `@types/uuid` (`10.0.0`) after repository-wide inspection confirmed zero code, script, remote, build, or test usages.
+  - **Kept unchanged**: `electron` locked & installed at exact `39.7.0` (`^39.2.6`); `@electron-toolkit/preload` retained for Stage 2; `vitest` retained at `4.0.18` (see blocker below).
+- **Key targeted transitive lockfile updates** (no overrides, no `--force`, no `--legacy-peer-deps`):
+  - Production/server/updater: `proxy-addr` `2.0.7 → 2.0.8`, `body-parser` `2.2.2 → 2.4.0`, `path-to-regexp` `8.3.0 → 8.4.2`, `qs` `6.15.0 → 6.17.1`, `js-yaml` `4.1.1 → 4.3.2`.
+  - Dev/build/lint tooling: `esbuild` `0.27.3 → 0.28.2`, `postcss` `8.5.6 → 8.5.34`, `source-map-js` `1.2.1 → 1.3.0`, `nanoid` `3.3.11 → 3.3.20`, `browserslist` `4.28.1 → 4.29.6`, `baseline-browser-mapping` `2.10.0 → 2.11.41`, `@babel/core` `7.29.0 → 7.29.16`, `flatted` `3.3.3 → 3.5.0`, `brace-expansion` `1.1.12/5.0.4 → 1.1.22/5.1.2`, `picomatch` `2.3.1/4.0.3 → 2.3.2/4.0.7`, `zod` `4.3.6 → 4.6.7`, `@humanfs/node` `0.16.7 → 0.16.8`, `yaml` `2.8.2 → 2.9.1`, `undici` `6.29.0 → 6.29.1`, `fast-uri` `3.1.8 → 3.1.9`, `typescript-eslint` (`@typescript-eslint/*`) `8.56.1 → 8.74.0` (updating root `minimatch` `10.2.4 → 11.0.9`).
+- **Unexpected compatibility finding (`vitest@4.1.x` under host `npm@10.9.9`)**:
+  - Attempting to install any `vitest@4.1.x` (`4.1.0–4.1.12`) triggers an internal `npm@10.9.9` Arborist `#loadPeerSet` crash (`TypeError: Cannot read properties of null (reading 'edgesOut')`) because `@vitest/mocker@4.1.x` adds `|| ^8.0.0` to `peerDependencies.vite`, causing Arborist's virtual peerSet to traverse `vite@8.4.0 → @vitejs/devtools → @vitejs/devtools-vitest → vitest@* (5.1.2)` and evict `vitest@4.1.12`. Because host npm upgrades, `--legacy-peer-deps`, `--force`, and unapproved overrides are disallowed, `vitest` remains at `4.0.18` in Stage 1.
+- **Before-and-after audit results**:
+  - `npm audit --omit=dev --json` (prod): **9 total** (1 Crit, 6 High, 2 Mod, 0 Low) → **2 total** (0 Crit, 2 High, 0 Mod, 0 Low) — **zero non-Electron production vulnerabilities remain**.
+  - `npm audit --json` (full): **39 total** (2 Crit, 16 High, 19 Mod, 2 Low) → **10 total** (1 Crit, 2 High, 7 Mod, 0 Low).
+- **Remaining vulnerabilities & deferral rationale**:
+  - `electron@39.7.0` (High, 46 advisories) & `extract-zip@2.0.1` (High, install-time): Deferred to Stage 4 (`Electron 45.5.0`).
+  - `vitest@4.0.18` (Critical `GHSA-5xrq-8626-4rwp` + Moderate `GHSA-82fw-gwwq-j7x9`) & `@vitest/mocker@4.0.18` (Moderate `GHSA-qxg6-89mg-rqv8`): Dev test runner only (zero shipped impact); critical advisory applies only when Vitest UI server is listening (`@vitest/ui` is not installed and `npm run test` runs headless `vitest run`). Blocked by host `npm@10.9.9` Arborist bug.
+  - `minimatch` `GHSA-g3hv-75wg-m249` (Moderate, propagated across 5 `electron-builder` packages: `@electron/universal`, `app-builder-lib`, `dmg-builder`, `electron-builder`, `electron-builder-squirrel-windows`): Build/packaging-time only on trusted repository globs; no compatible upstream fix in `electron-builder@26.18.0` (do not downgrade to `24.13.3`).
+- **Automated verification (Task 002-B)**:
+  - `npm ci`: Pass (clean reinstall from `package-lock.json`, `@electron/rebuild` verified `electronVersion=39.7.0`).
+  - Installed `node_modules/electron`: Verified exact `39.7.0`.
+  - `npm run test`: **32 files, 302 passed** (all Task 001 isolation tests pass).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, 16,345 pre-existing Windows CRLF `prettier/prettier` warnings (**0 non-CRLF warnings**).
+  - `npm run build`: **Pass** (`vite v7.3.8`, `out/main/index.js` `58.03 kB`, `out/preload/index.js` `3.37 kB`, renderer clean; only the pre-existing `youtube-api.ts` chunk warning).
+  - Compiled `out/main/index.js` bootstrap order: Verified unchanged (`configureRuntimeProfile()` at line 1729, `app.exit(1)` at 1733, `registerSchemesAsPrivileged` at 1736, `whenReady` at 1751, lazy `getDataPaths()` at 361, guarded `isAutoUpdateSupported` at 1431–1456, zero `AMBORA_DEV_PORT`).
+- **Outstanding manual runtime verification (pending owner sign-off)**:
+  - Launch `npm run dev` in isolated `ambora-dev` profile; confirm Vite on `127.0.0.1:5173`, Express/WS remote on `127.0.0.1:3100` (with updated `express@5.3.0` and `ws@8.23.1`), desktop browser phone-remote sync/controls, local audio + YouTube playback, and zero writes to production profile.
+
+## 9. AI Development Strategy
 
 - Gemini: primary architecture and implementation model.
 - ChatGPT: requirements, coordination and independent code reviews.
@@ -122,3 +167,15 @@ Remaining limitations:
 - Prefer targeted reviews to conserve Antigravity usage allowances.
 - Maintain project documentation and Git checkpoints.
 - Require approval before dependency upgrades, merges and releases.
+
+### Task 002-B - Runtime Acceptance (2026-11-30)
+
+- Owner completed all requested runtime smoke tests.
+- No functional regressions reported.
+- Local audio, ambient layers, soundboard and YouTube playback passed.
+- Browser remote connectivity and playback controls passed.
+- Task 002-B accepted.
+- Vitest upgrade deferred due to npm dependency resolution failure.
+- Continue using headless Vitest tests only.
+- Electron upgrade remains pending.
+- Next task: 002-C1 - Preload least-privilege and renderer sandboxing.
