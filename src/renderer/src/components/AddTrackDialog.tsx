@@ -13,6 +13,8 @@ import { Button } from '@/components/ui/button'
 import type { Track } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import { parseYouTubeVideoId } from '../../../shared/youtubeUrl'
+import { ACCEPTED_AUDIO } from '@/lib/constants'
 
 interface AddTrackDialogProps {
   open: boolean
@@ -20,14 +22,9 @@ interface AddTrackDialogProps {
   onAddTrack: (track: Omit<Track, 'id' | 'order'>) => void
 }
 
-const YOUTUBE_REGEX = /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/
-
 function extractVideoId(url: string): string | null {
-  const match = url.match(YOUTUBE_REGEX)
-  return match ? match[1] : null
+  return parseYouTubeVideoId(url)
 }
-
-import { ACCEPTED_AUDIO } from '@/lib/constants'
 
 export function AddTrackDialog({
   open,

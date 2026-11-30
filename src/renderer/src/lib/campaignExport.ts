@@ -16,9 +16,27 @@ import type {
   ExportedSoundboardSound,
 } from '../../../shared/exportTypes'
 import { AMBORA_FILE_VERSION } from '../../../shared/exportTypes'
+import {
+  CAMPAIGN_LIMITS,
+  assertJsonSerializable,
+  createValidationBudget,
+  isPlainObject,
+  validateCampaignsForPersistence,
+  validateSingleCampaign,
+} from '../../../shared/campaignValidation'
 import { AMBIENT_DEFAULTS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
 import { clampPitchVariation } from '@/audio/playbackVariation'
 import { normalizeRemoteLabel } from '../../../shared/remoteLabel'
+
+const MAX_IMPORT_CHARS = 8 * 1024 * 1024
+
+function finiteNumberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function optionalFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
 
 function clampVolume(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -132,7 +150,33 @@ interface ImportFailure {
 
 export type ImportResult = ImportSuccess | ImportFailure
 
-export function deserializeCampaignFromImport(raw: string): ImportResult {
+/**
+ * Validate that adding `importedCampaign` to `existingCampaigns` stays within
+ * all aggregate main-process persistence limits (count, total media entries,
+ * and serialized UTF-8 byte budget) before inserting it into the store.
+ */
+export function validateCampaignImportAgainstLibrary(
+  existingCampaigns: Campaign[],
+  importedCampaign: Campaign,
+): { ok: true } | { ok: false; error: string } {
+  const result = validateCampaignsForPersistence([...existingCampaigns, importedCampaign])
+  if (!result.ok) {
+    return { ok: false, error: `Cannot import campaign: ${result.error}` }
+  }
+  return { ok: true }
+}
+
+export function deserializeCampaignFromImport(
+  raw: string,
+  existingCampaigns?: Campaign[],
+): ImportResult {
+  if (typeof raw !== 'string') {
+    return { success: false, error: 'Invalid file format' }
+  }
+  if (raw.length > MAX_IMPORT_CHARS) {
+    return { success: false, error: 'Import file is too large' }
+  }
+
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -140,20 +184,32 @@ export function deserializeCampaignFromImport(raw: string): ImportResult {
     return { success: false, error: 'Invalid JSON file' }
   }
 
-  if (typeof parsed !== 'object' || parsed === null) {
+  const budgetError = assertJsonSerializable(
+    parsed,
+    new WeakSet(),
+    0,
+    createValidationBudget(MAX_IMPORT_CHARS),
+  )
+  if (budgetError) {
+    return { success: false, error: `Invalid file: ${budgetError}` }
+  }
+
+  if (!isPlainObject(parsed)) {
     return { success: false, error: 'Invalid file format' }
   }
 
-  const file = parsed as Record<string, unknown>
-
   // Validate envelope
-  if (typeof file.ambora !== 'object' || file.ambora === null) {
+  if (!isPlainObject(parsed.ambora)) {
     return { success: false, error: 'Not an Ambora export file (missing envelope)' }
   }
 
-  const envelope = file.ambora as Record<string, unknown>
+  const envelope = parsed.ambora
   if (typeof envelope.version !== 'number') {
     return { success: false, error: 'Not an Ambora export file (missing version)' }
+  }
+
+  if (!Number.isInteger(envelope.version) || envelope.version < 1) {
+    return { success: false, error: 'Not an Ambora export file (unsupported version)' }
   }
 
   if (envelope.version > AMBORA_FILE_VERSION) {
@@ -164,39 +220,129 @@ export function deserializeCampaignFromImport(raw: string): ImportResult {
   }
 
   // Validate campaign data
-  if (typeof file.campaign !== 'object' || file.campaign === null) {
+  if (!isPlainObject(parsed.campaign)) {
     return { success: false, error: 'Invalid file: missing campaign data' }
   }
 
-  const exported = file.campaign as Record<string, unknown>
+  const exported = parsed.campaign
   if (typeof exported.name !== 'string' || !exported.name.trim()) {
     return { success: false, error: 'Invalid file: campaign has no name' }
+  }
+  if (exported.name.length > CAMPAIGN_LIMITS.maxNameLength) {
+    return {
+      success: false,
+      error: `Invalid file: campaign name exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+    }
+  }
+  if (
+    typeof exported.description === 'string' &&
+    exported.description.length > CAMPAIGN_LIMITS.maxDescriptionLength
+  ) {
+    return {
+      success: false,
+      error: `Invalid file: campaign description exceeds ${String(CAMPAIGN_LIMITS.maxDescriptionLength)} characters`,
+    }
+  }
+
+  if (exported.climates !== undefined && !Array.isArray(exported.climates)) {
+    return { success: false, error: 'Invalid file: climates must be a list' }
+  }
+  if (exported.soundboard !== undefined && !Array.isArray(exported.soundboard)) {
+    return { success: false, error: 'Invalid file: soundboard must be a list' }
   }
 
   const warnings: string[] = []
   const importedShortcutKeys = new Set<string>()
   let discardedShortcutCount = 0
+  let totalMediaEntries = 0
   const timestamp = new Date().toISOString()
   const climates: Climate[] = []
 
   if (Array.isArray(exported.climates)) {
+    if (exported.climates.length > CAMPAIGN_LIMITS.maxClimatesPerCampaign) {
+      return {
+        success: false,
+        error: `Invalid file: too many climates (maximum ${String(CAMPAIGN_LIMITS.maxClimatesPerCampaign)})`,
+      }
+    }
+
     for (const rawClimate of exported.climates) {
-      const cl = rawClimate as Record<string, unknown>
+      if (!isPlainObject(rawClimate)) {
+        return { success: false, error: 'Invalid file: malformed climate entry' }
+      }
+      const cl = rawClimate
+      if (typeof cl.name === 'string' && cl.name.length > CAMPAIGN_LIMITS.maxNameLength) {
+        return {
+          success: false,
+          error: `Invalid file: climate name exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+        }
+      }
+      if (typeof cl.color === 'string' && cl.color.length > CAMPAIGN_LIMITS.maxShortFieldLength) {
+        return { success: false, error: 'Invalid file: climate color value is too long' }
+      }
+      if (typeof cl.icon === 'string' && cl.icon.length > CAMPAIGN_LIMITS.maxShortFieldLength) {
+        return { success: false, error: 'Invalid file: climate icon value is too long' }
+      }
+
+      const climateName =
+        typeof cl.name === 'string' && cl.name.trim() ? cl.name : 'Untitled Climate'
       let localTrackCount = 0
       const tracks: Track[] = []
 
+      if (cl.tracks !== undefined && !Array.isArray(cl.tracks)) {
+        return { success: false, error: 'Invalid file: climate tracks must be a list' }
+      }
+
       if (Array.isArray(cl.tracks)) {
+        if (cl.tracks.length > CAMPAIGN_LIMITS.maxTracksPerClimate) {
+          return {
+            success: false,
+            error: `Invalid file: too many tracks in climate "${climateName}"`,
+          }
+        }
+        totalMediaEntries += cl.tracks.length
+        if (totalMediaEntries > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+          return { success: false, error: 'Invalid file: too many media entries' }
+        }
+
         for (const rawTrack of cl.tracks) {
-          const t = rawTrack as Record<string, unknown>
+          if (!isPlainObject(rawTrack)) {
+            return { success: false, error: 'Invalid file: malformed track entry' }
+          }
+          const t = rawTrack
+          if (typeof t.title === 'string' && t.title.length > CAMPAIGN_LIMITS.maxNameLength) {
+            return {
+              success: false,
+              error: `Invalid file: track title exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+            }
+          }
+          if (
+            typeof t.youtubeVideoId === 'string' &&
+            t.youtubeVideoId.length > CAMPAIGN_LIMITS.maxShortFieldLength
+          ) {
+            return { success: false, error: 'Invalid file: track YouTube video ID is too long' }
+          }
+          if (
+            typeof t.youtubeUrl === 'string' &&
+            t.youtubeUrl.length > CAMPAIGN_LIMITS.maxPathOrUrlLength
+          ) {
+            return { success: false, error: 'Invalid file: track YouTube URL is too long' }
+          }
+
           const track: Track = {
             id: crypto.randomUUID(),
             title: typeof t.title === 'string' ? t.title : 'Untitled Track',
             source: t.source === 'youtube' ? 'youtube' : 'local',
-            order: typeof t.order === 'number' ? t.order : tracks.length,
+            order: finiteNumberOr(t.order, tracks.length),
           }
-          if (t.youtubeVideoId) track.youtubeVideoId = String(t.youtubeVideoId)
-          if (t.youtubeUrl) track.youtubeUrl = String(t.youtubeUrl)
-          if (typeof t.duration === 'number') track.duration = t.duration
+          if (typeof t.youtubeVideoId === 'string' && t.youtubeVideoId.length > 0) {
+            track.youtubeVideoId = t.youtubeVideoId
+          }
+          if (typeof t.youtubeUrl === 'string' && t.youtubeUrl.length > 0) {
+            track.youtubeUrl = t.youtubeUrl
+          }
+          const duration = optionalFiniteNumber(t.duration)
+          if (duration !== undefined) track.duration = duration
 
           if (track.source === 'local') localTrackCount++
 
@@ -206,21 +352,64 @@ export function deserializeCampaignFromImport(raw: string): ImportResult {
 
       if (localTrackCount > 0) {
         warnings.push(
-          `Climate "${String(cl.name)}" has ${String(localTrackCount)} local track${localTrackCount > 1 ? 's' : ''} that cannot be imported (file paths are not portable)`,
+          `Climate "${climateName}" has ${String(localTrackCount)} local track${localTrackCount > 1 ? 's' : ''} that cannot be imported (file paths are not portable)`,
         )
       }
 
       const ambientLayers: AmbientLayer[] = []
       let ambientClipCount = 0
 
+      if (cl.ambientLayers !== undefined && !Array.isArray(cl.ambientLayers)) {
+        return { success: false, error: 'Invalid file: ambient layers must be a list' }
+      }
+
       if (Array.isArray(cl.ambientLayers)) {
+        if (cl.ambientLayers.length > CAMPAIGN_LIMITS.maxAmbientLayersPerClimate) {
+          return {
+            success: false,
+            error: `Invalid file: too many ambient layers in climate "${climateName}"`,
+          }
+        }
+
         for (const rawLayer of cl.ambientLayers) {
-          const l = rawLayer as Record<string, unknown>
+          if (!isPlainObject(rawLayer)) {
+            return { success: false, error: 'Invalid file: malformed ambient layer entry' }
+          }
+          const l = rawLayer
+          if (typeof l.name === 'string' && l.name.length > CAMPAIGN_LIMITS.maxNameLength) {
+            return {
+              success: false,
+              error: `Invalid file: ambient layer name exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+            }
+          }
+
           const clips: AmbientClip[] = []
 
+          if (l.clips !== undefined && !Array.isArray(l.clips)) {
+            return { success: false, error: 'Invalid file: ambient layer clips must be a list' }
+          }
+
           if (Array.isArray(l.clips)) {
+            if (l.clips.length > CAMPAIGN_LIMITS.maxClipsPerAmbientLayer) {
+              return { success: false, error: 'Invalid file: too many clips in ambient layer' }
+            }
+            totalMediaEntries += l.clips.length
+            if (totalMediaEntries > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+              return { success: false, error: 'Invalid file: too many media entries' }
+            }
+
             for (const rawClip of l.clips) {
-              const c = rawClip as Record<string, unknown>
+              if (!isPlainObject(rawClip)) {
+                return { success: false, error: 'Invalid file: malformed ambient clip entry' }
+              }
+              const c = rawClip
+              if (typeof c.title === 'string' && c.title.length > CAMPAIGN_LIMITS.maxNameLength) {
+                return {
+                  success: false,
+                  error: `Invalid file: ambient clip title exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+                }
+              }
+
               const clip: AmbientClip = {
                 id: crypto.randomUUID(),
                 title: typeof c.title === 'string' ? c.title : 'Untitled Clip',
@@ -228,104 +417,154 @@ export function deserializeCampaignFromImport(raw: string): ImportResult {
                 // is kept so the layer's shape survives and the UI can show the
                 // GM exactly which files to re-point.
                 localFilePath: '',
-                order: typeof c.order === 'number' ? c.order : clips.length,
+                order: finiteNumberOr(c.order, clips.length),
               }
-              if (typeof c.duration === 'number') clip.duration = c.duration
+              const clipDuration = optionalFiniteNumber(c.duration)
+              if (clipDuration !== undefined) clip.duration = clipDuration
               clips.push(clip)
             }
           }
           ambientClipCount += clips.length
+
+          const minDelaySec = finiteNumberOr(l.minDelaySec, AMBIENT_DEFAULTS.minDelaySec)
+          const maxDelaySec = finiteNumberOr(l.maxDelaySec, AMBIENT_DEFAULTS.maxDelaySec)
 
           ambientLayers.push({
             id: crypto.randomUUID(),
             name: typeof l.name === 'string' ? l.name : 'Untitled Layer',
             mode: l.mode === 'random' || l.mode === 'oneshot' ? l.mode : 'loop',
             enabled: typeof l.enabled === 'boolean' ? l.enabled : true,
-            volume: typeof l.volume === 'number' ? l.volume : AMBIENT_DEFAULTS.volume,
-            pitchVariation: clampPitchVariation(
-              typeof l.pitchVariation === 'number' ? l.pitchVariation : undefined,
-            ),
+            volume: clampVolume(l.volume, AMBIENT_DEFAULTS.volume),
+            pitchVariation: clampPitchVariation(optionalFiniteNumber(l.pitchVariation)),
             clips,
             clipOrder:
               l.clipOrder === 'random' || l.clipOrder === 'sequential' ? l.clipOrder : 'shuffle',
-            minDelaySec:
-              typeof l.minDelaySec === 'number' ? l.minDelaySec : AMBIENT_DEFAULTS.minDelaySec,
-            maxDelaySec:
-              typeof l.maxDelaySec === 'number' ? l.maxDelaySec : AMBIENT_DEFAULTS.maxDelaySec,
-            order: typeof l.order === 'number' ? l.order : ambientLayers.length,
+            minDelaySec,
+            maxDelaySec,
+            order: finiteNumberOr(l.order, ambientLayers.length),
           })
         }
       }
 
       if (ambientClipCount > 0) {
         warnings.push(
-          `Climate "${String(cl.name)}" has ${String(ambientClipCount)} ambient clip${ambientClipCount > 1 ? 's' : ''} whose audio files must be re-added (file paths are not portable)`,
+          `Climate "${climateName}" has ${String(ambientClipCount)} ambient clip${ambientClipCount > 1 ? 's' : ''} whose audio files must be re-added (file paths are not portable)`,
         )
       }
 
       climates.push({
         id: crypto.randomUUID(),
-        name: typeof cl.name === 'string' ? cl.name : 'Untitled Climate',
+        name: climateName,
         ...(typeof cl.remoteLabel === 'string' && cl.remoteLabel.trim()
           ? { remoteLabel: normalizeRemoteLabel(cl.remoteLabel) }
           : {}),
         color: typeof cl.color === 'string' ? cl.color : '#7B93F5',
         icon: typeof cl.icon === 'string' ? cl.icon : 'Swords',
-        order: typeof cl.order === 'number' ? cl.order : climates.length,
-        crossfadeDuration: typeof cl.crossfadeDuration === 'number' ? cl.crossfadeDuration : 4,
+        order: finiteNumberOr(cl.order, climates.length),
+        crossfadeDuration: finiteNumberOr(cl.crossfadeDuration, 4),
         tracks,
         ...(ambientLayers.length > 0 ? { ambientLayers } : {}),
       })
     }
   }
 
+  let soundboard: SoundboardSound[] | undefined
+  if (Array.isArray(exported.soundboard)) {
+    if (exported.soundboard.length > CAMPAIGN_LIMITS.maxSoundboardPerCampaign) {
+      return {
+        success: false,
+        error: `Invalid file: too many soundboard entries (maximum ${String(CAMPAIGN_LIMITS.maxSoundboardPerCampaign)})`,
+      }
+    }
+    totalMediaEntries += exported.soundboard.length
+    if (totalMediaEntries > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+      return { success: false, error: 'Invalid file: too many media entries' }
+    }
+
+    soundboard = []
+    for (let order = 0; order < exported.soundboard.length; order += 1) {
+      const rawSound = exported.soundboard[order]
+      if (!isPlainObject(rawSound)) {
+        return { success: false, error: 'Invalid file: malformed soundboard entry' }
+      }
+      const sound = rawSound
+      if (typeof sound.name === 'string' && sound.name.length > CAMPAIGN_LIMITS.maxNameLength) {
+        return {
+          success: false,
+          error: `Invalid file: soundboard name exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+        }
+      }
+      if (
+        typeof sound.icon === 'string' &&
+        sound.icon.length > CAMPAIGN_LIMITS.maxShortFieldLength
+      ) {
+        return { success: false, error: 'Invalid file: soundboard icon value is too long' }
+      }
+      if (
+        typeof sound.iconColor === 'string' &&
+        sound.iconColor.length > CAMPAIGN_LIMITS.maxShortFieldLength
+      ) {
+        return { success: false, error: 'Invalid file: soundboard icon color value is too long' }
+      }
+
+      const normalizedShortcut = normalizeShortcutKey(sound.shortcutKey)
+      const shortcutKey =
+        normalizedShortcut && !importedShortcutKeys.has(normalizedShortcut)
+          ? normalizedShortcut
+          : undefined
+      if (sound.shortcutKey !== undefined && shortcutKey === undefined) {
+        discardedShortcutCount++
+      }
+      if (shortcutKey) importedShortcutKeys.add(shortcutKey)
+      soundboard.push({
+        id: crypto.randomUUID(),
+        name: typeof sound.name === 'string' ? sound.name : 'Untitled Sound',
+        // Paths are machine-specific. Keep the row and its assignment so
+        // the user can see what needs to be re-added on this computer.
+        localFilePath: '',
+        volume: clampVolume(sound.volume, SOUNDBOARD_DEFAULTS.volume),
+        shortcutKey,
+        icon: typeof sound.icon === 'string' ? sound.icon : undefined,
+        iconColor: typeof sound.iconColor === 'string' ? sound.iconColor : undefined,
+        playbackMode:
+          sound.playbackMode === 'ignore' ||
+          sound.playbackMode === 'stop' ||
+          sound.playbackMode === 'multiple' ||
+          sound.playbackMode === 'loop'
+            ? sound.playbackMode
+            : 'restart',
+        pitchVariation: clampPitchVariation(optionalFiniteNumber(sound.pitchVariation)),
+        duration: optionalFiniteNumber(sound.duration),
+        order: finiteNumberOr(sound.order, order),
+      })
+    }
+  }
+
   const campaign: Campaign = {
     id: crypto.randomUUID(),
-    name: exported.name as string,
+    name: exported.name,
     description:
       typeof exported.description === 'string' && exported.description.trim()
         ? exported.description
         : undefined,
     climates,
-    soundboard: Array.isArray(exported.soundboard)
-      ? exported.soundboard.map((rawSound, order): SoundboardSound => {
-          const sound = rawSound as Record<string, unknown>
-          const normalizedShortcut = normalizeShortcutKey(sound.shortcutKey)
-          const shortcutKey =
-            normalizedShortcut && !importedShortcutKeys.has(normalizedShortcut)
-              ? normalizedShortcut
-              : undefined
-          if (sound.shortcutKey !== undefined && shortcutKey === undefined) {
-            discardedShortcutCount++
-          }
-          if (shortcutKey) importedShortcutKeys.add(shortcutKey)
-          return {
-            id: crypto.randomUUID(),
-            name: typeof sound.name === 'string' ? sound.name : 'Untitled Sound',
-            // Paths are machine-specific. Keep the row and its assignment so
-            // the user can see what needs to be re-added on this computer.
-            localFilePath: '',
-            volume: clampVolume(sound.volume, SOUNDBOARD_DEFAULTS.volume),
-            shortcutKey,
-            icon: typeof sound.icon === 'string' ? sound.icon : undefined,
-            iconColor: typeof sound.iconColor === 'string' ? sound.iconColor : undefined,
-            playbackMode:
-              sound.playbackMode === 'ignore' ||
-              sound.playbackMode === 'stop' ||
-              sound.playbackMode === 'multiple' ||
-              sound.playbackMode === 'loop'
-                ? sound.playbackMode
-                : 'restart',
-            pitchVariation: clampPitchVariation(
-              typeof sound.pitchVariation === 'number' ? sound.pitchVariation : undefined,
-            ),
-            duration: typeof sound.duration === 'number' ? sound.duration : undefined,
-            order: typeof sound.order === 'number' ? sound.order : order,
-          }
-        })
-      : undefined,
+    soundboard,
     createdAt: timestamp,
     updatedAt: timestamp,
+  }
+
+  // Final single-campaign invariant check using the shared persistence validator
+  // so no accepted import can subsequently fail persistence validation.
+  const singleCheck = validateSingleCampaign(campaign)
+  if (!singleCheck.ok) {
+    return { success: false, error: `Invalid file: ${singleCheck.error}` }
+  }
+
+  if (existingCampaigns) {
+    const aggregateCheck = validateCampaignImportAgainstLibrary(existingCampaigns, campaign)
+    if (!aggregateCheck.ok) {
+      return { success: false, error: aggregateCheck.error }
+    }
   }
 
   if (campaign.soundboard?.length) {

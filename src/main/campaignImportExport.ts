@@ -1,0 +1,414 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import { AMBORA_FILE_VERSION } from '../shared/exportTypes'
+import {
+  CAMPAIGN_LIMITS,
+  VALID_AMBIENT_CLIP_ORDERS,
+  VALID_AMBIENT_MODES,
+  VALID_SOUNDBOARD_MODES,
+  VALID_TRACK_SOURCES,
+  assertJsonSerializable,
+  createValidationBudget,
+  isPlainObject,
+} from '../shared/campaignValidation'
+
+/**
+ * Maximum `.ambora` campaign export/import size (8 MiB UTF-8).
+ *
+ * A single very large campaign (e.g. 200 climates × 100 tracks = 20,000 tracks)
+ * serializes to ~5 MiB pretty-printed JSON. 8 MiB provides comfortable headroom
+ * for extreme single-campaign libraries while preventing multi-hundred-MB OOM
+ * reads or disk floods.
+ */
+export const MAX_CAMPAIGN_TRANSFER_BYTES = 8 * 1024 * 1024
+
+const MAX_SUGGESTED_STEM_LENGTH = 100
+const DEFAULT_EXPORT_STEM = 'campaign'
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1f]/g
+const PROHIBITED_FILENAME_CHAR_RE = /[<>:"/\\|?*]/g
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])$/i
+
+function isBoundedString(value: unknown, maxLength: number, allowEmpty = true): value is string {
+  if (typeof value !== 'string') return false
+  if (!allowEmpty && value.trim().length === 0) return false
+  return value.length <= maxLength
+}
+
+function isOptionalBoundedString(value: unknown, maxLength: number): boolean {
+  return value === undefined || isBoundedString(value, maxLength, true)
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isOptionalFiniteNumber(value: unknown): boolean {
+  return value === undefined || isFiniteNumber(value)
+}
+
+/**
+ * Sanitize a renderer-supplied export filename suggestion into a safe basename
+ * ending in `.ambora`. Never returns directory components, traversal tokens,
+ * prohibited OS characters, or reserved Windows device names.
+ *
+ * The OS save dialog still lets the user select any actual target directory.
+ */
+export function sanitizeExportFilename(rawSuggestedName: unknown): string {
+  if (typeof rawSuggestedName !== 'string') {
+    return `${DEFAULT_EXPORT_STEM}.ambora`
+  }
+
+  // Extract only the final segment if any path separator was supplied.
+  const withoutDirs = rawSuggestedName.split(/[\\/]/).pop() ?? ''
+
+  // Strip control characters and prohibited Windows/POSIX filename characters.
+  let cleaned = withoutDirs
+    .replace(CONTROL_CHAR_RE, '')
+    .replace(PROHIBITED_FILENAME_CHAR_RE, '')
+    .trim()
+
+  // Strip optional trailing `.ambora` (case-insensitive) so we validate the stem cleanly.
+  if (cleaned.toLowerCase().endsWith('.ambora')) {
+    cleaned = cleaned.slice(0, -'.ambora'.length)
+  }
+
+  // Collapse traversal dots and strip leading/trailing dots and spaces.
+  cleaned = cleaned
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[ .]+|[ .]+$/g, '')
+    .slice(0, MAX_SUGGESTED_STEM_LENGTH)
+    .replace(/[ .]+$/g, '')
+
+  const stemBase = cleaned.split('.')[0] ?? ''
+  if (!cleaned || WINDOWS_RESERVED_DEVICE_RE.test(stemBase)) {
+    return `${DEFAULT_EXPORT_STEM}.ambora`
+  }
+
+  return `${cleaned}.ambora`
+}
+
+export type ExportPayloadValidationResult =
+  | { ok: true; json: string }
+  | { ok: false; error: string }
+
+function validateExportedCampaignStructure(campaign: Record<string, unknown>): string | null {
+  if (!isBoundedString(campaign.name, CAMPAIGN_LIMITS.maxNameLength, false)) {
+    return 'Export payload campaign has an invalid name'
+  }
+  if (!isOptionalBoundedString(campaign.description, CAMPAIGN_LIMITS.maxDescriptionLength)) {
+    return 'Export payload campaign description is invalid'
+  }
+  if (!Array.isArray(campaign.climates)) {
+    return 'Export payload climates must be an array'
+  }
+  if (campaign.climates.length > CAMPAIGN_LIMITS.maxClimatesPerCampaign) {
+    return 'Export payload exceeds maximum climates count'
+  }
+
+  let totalMediaEntries = 0
+
+  for (let ci = 0; ci < campaign.climates.length; ci += 1) {
+    const climate = campaign.climates[ci]
+    if (!isPlainObject(climate)) {
+      return `Export payload climate[${ci}] must be an object`
+    }
+    if (!isBoundedString(climate.name, CAMPAIGN_LIMITS.maxNameLength)) {
+      return `Export payload climate[${ci}].name is invalid`
+    }
+    if (!isOptionalBoundedString(climate.remoteLabel, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+      return `Export payload climate[${ci}].remoteLabel is invalid`
+    }
+    if (!isBoundedString(climate.color, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+      return `Export payload climate[${ci}].color is invalid`
+    }
+    if (!isBoundedString(climate.icon, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+      return `Export payload climate[${ci}].icon is invalid`
+    }
+    if (!isFiniteNumber(climate.order)) {
+      return `Export payload climate[${ci}].order is invalid`
+    }
+    if (!isFiniteNumber(climate.crossfadeDuration)) {
+      return `Export payload climate[${ci}].crossfadeDuration is invalid`
+    }
+    if (!Array.isArray(climate.tracks)) {
+      return `Export payload climate[${ci}].tracks must be an array`
+    }
+    if (climate.tracks.length > CAMPAIGN_LIMITS.maxTracksPerClimate) {
+      return `Export payload climate[${ci}].tracks exceeds maximum count`
+    }
+    totalMediaEntries += climate.tracks.length
+    if (totalMediaEntries > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+      return 'Export payload exceeds maximum total media entries'
+    }
+
+    for (let ti = 0; ti < climate.tracks.length; ti += 1) {
+      const track = climate.tracks[ti]
+      if (!isPlainObject(track)) {
+        return `Export payload climate[${ci}].tracks[${ti}] must be an object`
+      }
+      if (!isBoundedString(track.title, CAMPAIGN_LIMITS.maxNameLength)) {
+        return `Export payload climate[${ci}].tracks[${ti}].title is invalid`
+      }
+      if (
+        typeof track.source !== 'string' ||
+        !VALID_TRACK_SOURCES.has(track.source as 'youtube' | 'local')
+      ) {
+        return `Export payload climate[${ci}].tracks[${ti}].source is invalid`
+      }
+      if (!isOptionalBoundedString(track.youtubeVideoId, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+        return `Export payload climate[${ci}].tracks[${ti}].youtubeVideoId is invalid`
+      }
+      if (!isOptionalBoundedString(track.youtubeUrl, CAMPAIGN_LIMITS.maxPathOrUrlLength)) {
+        return `Export payload climate[${ci}].tracks[${ti}].youtubeUrl is invalid`
+      }
+      if (!isOptionalFiniteNumber(track.duration)) {
+        return `Export payload climate[${ci}].tracks[${ti}].duration is invalid`
+      }
+      if (!isFiniteNumber(track.order)) {
+        return `Export payload climate[${ci}].tracks[${ti}].order is invalid`
+      }
+    }
+
+    if (climate.ambientLayers !== undefined) {
+      if (!Array.isArray(climate.ambientLayers)) {
+        return `Export payload climate[${ci}].ambientLayers must be an array`
+      }
+      if (climate.ambientLayers.length > CAMPAIGN_LIMITS.maxAmbientLayersPerClimate) {
+        return `Export payload climate[${ci}].ambientLayers exceeds maximum count`
+      }
+
+      for (let li = 0; li < climate.ambientLayers.length; li += 1) {
+        const layer = climate.ambientLayers[li]
+        if (!isPlainObject(layer)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}] must be an object`
+        }
+        if (!isBoundedString(layer.name, CAMPAIGN_LIMITS.maxNameLength)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].name is invalid`
+        }
+        if (
+          typeof layer.mode !== 'string' ||
+          !VALID_AMBIENT_MODES.has(layer.mode as 'loop' | 'random' | 'oneshot')
+        ) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].mode is invalid`
+        }
+        if (typeof layer.enabled !== 'boolean') {
+          return `Export payload climate[${ci}].ambientLayers[${li}].enabled is invalid`
+        }
+        if (!isFiniteNumber(layer.volume)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].volume is invalid`
+        }
+        if (!isOptionalFiniteNumber(layer.pitchVariation)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].pitchVariation is invalid`
+        }
+        if (
+          typeof layer.clipOrder !== 'string' ||
+          !VALID_AMBIENT_CLIP_ORDERS.has(layer.clipOrder as 'shuffle' | 'random' | 'sequential')
+        ) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].clipOrder is invalid`
+        }
+        if (!isFiniteNumber(layer.minDelaySec) || !isFiniteNumber(layer.maxDelaySec)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}] delay bounds are invalid`
+        }
+        if (!isFiniteNumber(layer.order)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].order is invalid`
+        }
+        if (!Array.isArray(layer.clips)) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].clips must be an array`
+        }
+        if (layer.clips.length > CAMPAIGN_LIMITS.maxClipsPerAmbientLayer) {
+          return `Export payload climate[${ci}].ambientLayers[${li}].clips exceeds maximum count`
+        }
+        totalMediaEntries += layer.clips.length
+        if (totalMediaEntries > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+          return 'Export payload exceeds maximum total media entries'
+        }
+
+        for (let cli = 0; cli < layer.clips.length; cli += 1) {
+          const clip = layer.clips[cli]
+          if (!isPlainObject(clip)) {
+            return `Export payload ambient clip[${cli}] must be an object`
+          }
+          if (!isBoundedString(clip.title, CAMPAIGN_LIMITS.maxNameLength)) {
+            return `Export payload ambient clip[${cli}].title is invalid`
+          }
+          if (!isOptionalFiniteNumber(clip.duration)) {
+            return `Export payload ambient clip[${cli}].duration is invalid`
+          }
+          if (!isFiniteNumber(clip.order)) {
+            return `Export payload ambient clip[${cli}].order is invalid`
+          }
+        }
+      }
+    }
+  }
+
+  if (campaign.soundboard !== undefined) {
+    if (!Array.isArray(campaign.soundboard)) {
+      return 'Export payload soundboard must be an array'
+    }
+    if (campaign.soundboard.length > CAMPAIGN_LIMITS.maxSoundboardPerCampaign) {
+      return 'Export payload soundboard exceeds maximum count'
+    }
+    totalMediaEntries += campaign.soundboard.length
+    if (totalMediaEntries > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+      return 'Export payload exceeds maximum total media entries'
+    }
+
+    for (let si = 0; si < campaign.soundboard.length; si += 1) {
+      const sound = campaign.soundboard[si]
+      if (!isPlainObject(sound)) {
+        return `Export payload soundboard[${si}] must be an object`
+      }
+      if (!isBoundedString(sound.name, CAMPAIGN_LIMITS.maxNameLength)) {
+        return `Export payload soundboard[${si}].name is invalid`
+      }
+      if (!isFiniteNumber(sound.volume)) {
+        return `Export payload soundboard[${si}].volume is invalid`
+      }
+      if (!isOptionalBoundedString(sound.shortcutKey, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+        return `Export payload soundboard[${si}].shortcutKey is invalid`
+      }
+      if (!isOptionalBoundedString(sound.icon, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+        return `Export payload soundboard[${si}].icon is invalid`
+      }
+      if (!isOptionalBoundedString(sound.iconColor, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+        return `Export payload soundboard[${si}].iconColor is invalid`
+      }
+      if (
+        typeof sound.playbackMode !== 'string' ||
+        !VALID_SOUNDBOARD_MODES.has(
+          sound.playbackMode as 'ignore' | 'stop' | 'restart' | 'multiple' | 'loop',
+        )
+      ) {
+        return `Export payload soundboard[${si}].playbackMode is invalid`
+      }
+      if (!isOptionalFiniteNumber(sound.pitchVariation)) {
+        return `Export payload soundboard[${si}].pitchVariation is invalid`
+      }
+      if (!isOptionalFiniteNumber(sound.duration)) {
+        return `Export payload soundboard[${si}].duration is invalid`
+      }
+      if (!isFiniteNumber(sound.order)) {
+        return `Export payload soundboard[${si}].order is invalid`
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Validate a serialized `.ambora` export payload — including nested climates,
+ * tracks, ambient layers, clips, and soundboard structures — before presenting
+ * the save dialog or writing to disk.
+ */
+export function validateCampaignExportPayload(rawJson: unknown): ExportPayloadValidationResult {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
+    return { ok: false, error: 'Export payload must be a non-empty JSON string' }
+  }
+
+  const byteLength = Buffer.byteLength(rawJson, 'utf8')
+  if (byteLength > MAX_CAMPAIGN_TRANSFER_BYTES) {
+    return {
+      ok: false,
+      error: `Export payload exceeds maximum size (${Math.round(MAX_CAMPAIGN_TRANSFER_BYTES / (1024 * 1024))} MB)`,
+    }
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return { ok: false, error: 'Export payload is not valid JSON' }
+  }
+
+  const budgetError = assertJsonSerializable(
+    parsed,
+    new WeakSet(),
+    0,
+    createValidationBudget(MAX_CAMPAIGN_TRANSFER_BYTES),
+  )
+  if (budgetError) {
+    return { ok: false, error: budgetError }
+  }
+
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: 'Export payload must be a JSON object' }
+  }
+  if (!isPlainObject(parsed.ambora)) {
+    return { ok: false, error: 'Export payload is missing Ambora envelope' }
+  }
+  const version = parsed.ambora.version
+  if (
+    typeof version !== 'number' ||
+    !Number.isInteger(version) ||
+    version < 1 ||
+    version > AMBORA_FILE_VERSION
+  ) {
+    return { ok: false, error: 'Export payload has an invalid Ambora version' }
+  }
+  if (!isOptionalBoundedString(parsed.ambora.exportedAt, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+    return { ok: false, error: 'Export payload has an invalid exportedAt timestamp' }
+  }
+  if (!isOptionalBoundedString(parsed.ambora.appVersion, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+    return { ok: false, error: 'Export payload has an invalid appVersion' }
+  }
+  if (!isPlainObject(parsed.campaign)) {
+    return { ok: false, error: 'Export payload is missing campaign data' }
+  }
+
+  const structureError = validateExportedCampaignStructure(parsed.campaign)
+  if (structureError) {
+    return { ok: false, error: structureError }
+  }
+
+  return { ok: true, json: rawJson }
+}
+
+/**
+ * Safely read a user-selected `.ambora` import file as a regular file with a
+ * strict bounded byte limit before loading its contents into memory.
+ */
+export function readBoundedImportFile(
+  filePath: string,
+  maxBytes: number = MAX_CAMPAIGN_TRANSFER_BYTES,
+): string {
+  const fd = openSync(filePath, 'r')
+  try {
+    const stats = fstatSync(fd)
+    if (!stats.isFile()) {
+      throw new Error('Selected import file is not a regular file')
+    }
+    if (stats.size > maxBytes) {
+      throw new Error(
+        `Import file exceeds maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB)`,
+      )
+    }
+
+    // Read in bounded chunks up to maxBytes + 1 so a concurrently growing file
+    // cannot exhaust memory.
+    const chunks: Buffer[] = []
+    let totalRead = 0
+    const chunkSize = 64 * 1024
+
+    while (true) {
+      const remainingAllowance = maxBytes + 1 - totalRead
+      const toRead = Math.min(chunkSize, remainingAllowance)
+      const buf = Buffer.allocUnsafe(toRead)
+      const bytesRead = readSync(fd, buf, 0, toRead, null)
+      if (bytesRead === 0) break
+      totalRead += bytesRead
+      if (totalRead > maxBytes) {
+        throw new Error(
+          `Import file exceeds maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB)`,
+        )
+      }
+      chunks.push(bytesRead === toRead ? buf : buf.subarray(0, bytesRead))
+    }
+
+    return Buffer.concat(chunks, totalRead).toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}

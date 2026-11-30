@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   Campaign,
   LoadCampaignsResult,
+  SaveCampaignsResult,
   RemoteCommand,
   RemoteStateMessage,
   RemoteFullState,
@@ -34,9 +35,8 @@ function createRequestId(): string {
 const api = {
   platform: process.platform,
   getCampaigns: (): Promise<LoadCampaignsResult> => ipcRenderer.invoke('data:get-campaigns'),
-  saveCampaigns: (campaigns: Campaign[]): void => {
-    ipcRenderer.send('data:save-campaigns', campaigns)
-  },
+  saveCampaigns: (campaigns: Campaign[]): Promise<SaveCampaignsResult> =>
+    ipcRenderer.invoke('data:save-campaigns', campaigns),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   registerAudioPath: (filePath: string): Promise<string> =>
     ipcRenderer.invoke('audio:register-path', filePath),

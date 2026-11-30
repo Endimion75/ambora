@@ -1,6 +1,7 @@
 import type {
   Campaign,
   LoadCampaignsResult,
+  SaveCampaignsResult,
   RemoteCommand,
   RemoteStateMessage,
   RemoteFullState,
@@ -14,7 +15,7 @@ import type { AudioProbeResult, LufsAnalyzeResult } from '../shared/audioTools'
 interface AmboraAPI {
   platform: NodeJS.Platform
   getCampaigns(): Promise<LoadCampaignsResult>
-  saveCampaigns(campaigns: Campaign[]): void
+  saveCampaigns(campaigns: Campaign[]): Promise<SaveCampaignsResult>
   getPathForFile(file: File): string
   registerAudioPath(filePath: string): Promise<string>
   getYouTubeTitle(videoUrl: string): Promise<string | null>

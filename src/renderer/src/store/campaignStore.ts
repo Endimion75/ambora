@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { toast } from 'sonner'
 import type {
   AmbientClip,
   AmbientLayer,
@@ -13,6 +14,7 @@ import type {
 import { DEFAULTS, CLIMATE_COLORS, CLIMATE_ICONS, AMBIENT_DEFAULTS } from '@/lib/constants'
 import { AmbientEngine } from '@/audio/AmbientEngine'
 import { clampPitchVariation } from '@/audio/playbackVariation'
+import { validateCampaignsForPersistence } from '../../../shared/campaignValidation'
 
 interface CampaignStore {
   campaigns: Campaign[]
@@ -23,7 +25,7 @@ interface CampaignStore {
   loadCampaigns: () => Promise<LoadCampaignsResult>
 
   // Campaign CRUD
-  importCampaign: (campaign: Campaign) => void
+  importCampaign: (campaign: Campaign) => { ok: boolean; error?: string }
   createCampaign: (name: string, description?: string) => Campaign
   updateCampaign: (id: string, updates: Partial<Pick<Campaign, 'name' | 'description'>>) => void
   deleteCampaign: (id: string) => void
@@ -140,7 +142,15 @@ function cloneLayer(layer: AmbientLayer, order: number): AmbientLayer {
 }
 
 function persist(campaigns: Campaign[]): void {
-  window.api.saveCampaigns(campaigns)
+  void Promise.resolve(window.api.saveCampaigns(campaigns))
+    .then((result) => {
+      if (result && !result.ok) {
+        toast.error(result.error ?? 'Could not save campaigns to disk.')
+      }
+    })
+    .catch(() => {
+      toast.error('Could not save campaigns to disk.')
+    })
 }
 
 function now(): string {
@@ -277,9 +287,16 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   importCampaign: (campaign) => {
-    const campaigns = [...get().campaigns, normalizePitchVariation(campaign)]
+    const normalized = normalizePitchVariation(campaign)
+    const campaigns = [...get().campaigns, normalized]
+    const validation = validateCampaignsForPersistence(campaigns)
+    if (!validation.ok) {
+      toast.error(`Cannot import campaign: ${validation.error}`)
+      return { ok: false, error: validation.error }
+    }
     set({ campaigns })
     persist(campaigns)
+    return { ok: true }
   },
 
   createCampaign: (name, description) => {

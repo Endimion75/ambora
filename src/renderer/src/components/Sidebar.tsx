@@ -391,7 +391,7 @@ export function Sidebar(): React.JSX.Element {
     try {
       const raw = await window.api.importCampaign()
       if (!raw) return
-      const result = deserializeCampaignFromImport(raw)
+      const result = deserializeCampaignFromImport(raw, campaigns)
       if (!result.success) {
         toast.error(result.error)
         return
@@ -404,7 +404,11 @@ export function Sidebar(): React.JSX.Element {
 
   function handleConfirmImport(): void {
     if (!importPreview) return
-    importCampaign(importPreview.campaign)
+    const imported = importCampaign(importPreview.campaign)
+    if (!imported.ok) {
+      setImportPreview(null)
+      return
+    }
     setActiveCampaign(importPreview.campaign.id)
     toast.success(`Imported "${importPreview.campaign.name}"`)
     setImportPreview(null)

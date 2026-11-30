@@ -149,7 +149,7 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('data:get-campaigns')
 
     api.saveCampaigns([])
-    expect(mockIpcRenderer.send).toHaveBeenCalledWith('data:save-campaigns', [])
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('data:save-campaigns', [])
 
     const fakeFile = { name: 'tavern.mp3' } as unknown as File
     expect(api.getPathForFile(fakeFile)).toBe('/resolved/tavern.mp3')

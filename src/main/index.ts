@@ -1,14 +1,5 @@
-import {
-  app,
-  BrowserWindow,
-  ipcMain,
-  protocol,
-  net,
-  dialog,
-  desktopCapturer,
-  session,
-} from 'electron'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { app, BrowserWindow, ipcMain, protocol, dialog, desktopCapturer, session } from 'electron'
+import { writeFileSync } from 'node:fs'
 import { join } from 'path'
 import { randomUUID } from 'node:crypto'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
@@ -40,7 +31,18 @@ import {
   type DesktopNavigationPolicy,
   type TrustedIpcEventGuard,
 } from './windowSecurity'
-import { collectCampaignMedia } from './collectCampaignMedia'
+import { collectCampaignMedia, validateCollectRequestId } from './collectCampaignMedia'
+import {
+  readBoundedImportFile,
+  sanitizeExportFilename,
+  validateCampaignExportPayload,
+} from './campaignImportExport'
+import { fetchYouTubeTitle } from './youtubeMetadata'
+import {
+  validateRemoteBroadcastFlag,
+  validateRemoteFullState,
+  validateRemoteStateMessage,
+} from '../shared/remoteStateValidation'
 import { initAutoUpdate } from './autoUpdate'
 import type { Campaign, CollectMediaProgress } from '../shared/types'
 
@@ -109,12 +111,12 @@ function registerIpcHandlers(
     return loadCampaigns() // LoadCampaignsResult
   })
 
-  registerGuardedIpcOn(
+  registerGuardedIpcHandle(
     ipcMain,
     'data:save-campaigns',
     isTrustedIpc,
     (_event, campaigns: Campaign[]) => {
-      saveCampaigns(campaigns)
+      return saveCampaigns(campaigns)
     },
   )
 
@@ -127,7 +129,12 @@ function registerIpcHandlers(
   })
 
   registerGuardedIpcOn(ipcMain, 'remote:state-update', isTrustedIpc, (_event, message) => {
-    broadcastToClients(message as Parameters<typeof broadcastToClients>[0])
+    const validated = validateRemoteStateMessage(message)
+    if (!validated.ok) {
+      console.warn('[ipc] Rejected invalid remote:state-update payload:', validated.error)
+      return
+    }
+    broadcastToClients(validated.value)
   })
 
   registerGuardedIpcOn(
@@ -135,11 +142,21 @@ function registerIpcHandlers(
     'remote:full-state',
     isTrustedIpc,
     (_event, state, broadcast = false) => {
-      updateCachedState(state as Parameters<typeof updateCachedState>[0])
-      if (broadcast) {
+      const broadcastFlag = validateRemoteBroadcastFlag(broadcast)
+      if (broadcastFlag === null) {
+        console.warn('[ipc] Rejected invalid remote:full-state broadcast flag')
+        return
+      }
+      const validated = validateRemoteFullState(state)
+      if (!validated.ok) {
+        console.warn('[ipc] Rejected invalid remote:full-state payload:', validated.error)
+        return
+      }
+      updateCachedState(validated.value)
+      if (broadcastFlag) {
         broadcastToClients({
           type: 'full-state',
-          payload: state as Parameters<typeof updateCachedState>[0],
+          payload: validated.value,
         })
       }
     },
@@ -205,12 +222,17 @@ function registerIpcHandlers(
     'campaign:export',
     isTrustedIpc,
     async (_event, json: string, suggestedName: string): Promise<boolean> => {
+      const validated = validateCampaignExportPayload(json)
+      if (!validated.ok) {
+        throw new Error(validated.error)
+      }
+      const safeSuggestedName = sanitizeExportFilename(suggestedName)
       const { canceled, filePath } = await dialog.showSaveDialog({
-        defaultPath: suggestedName,
+        defaultPath: safeSuggestedName,
         filters: [AMBORA_FILE_FILTER],
       })
       if (canceled || !filePath) return false
-      writeFileSync(filePath, json, 'utf-8')
+      writeFileSync(filePath, validated.json, 'utf-8')
       return true
     },
   )
@@ -225,7 +247,7 @@ function registerIpcHandlers(
         properties: ['openFile'],
       })
       if (canceled || filePaths.length === 0) return null
-      return readFileSync(filePaths[0], 'utf-8')
+      return readBoundedImportFile(filePaths[0])
     },
   )
 
@@ -233,29 +255,28 @@ function registerIpcHandlers(
     ipcMain,
     'campaign:collect-media',
     isTrustedIpc,
-    (event, campaign: Campaign, requestId: string) =>
-      collectCampaignMedia(campaign, (progress: CollectMediaProgress) => {
+    (event, campaign: Campaign, requestId: string) => {
+      const validatedRequestId = validateCollectRequestId(requestId)
+      if (!validatedRequestId) {
+        throw new Error('Invalid collect-media request id')
+      }
+      return collectCampaignMedia(campaign, (progress: CollectMediaProgress) => {
         if (!event.sender.isDestroyed()) {
-          event.sender.send('campaign:collect-media-progress', { requestId, progress })
+          event.sender.send('campaign:collect-media-progress', {
+            requestId: validatedRequestId,
+            progress,
+          })
         }
-      }),
+      })
+    },
   )
 
   registerGuardedIpcHandle(
     ipcMain,
     'youtube:get-title',
     isTrustedIpc,
-    async (_event, videoUrl: string) => {
-      try {
-        const response = await net.fetch(
-          `https://www.youtube.com/oembed?url=${encodeURIComponent(videoUrl)}&format=json`,
-        )
-        if (!response.ok) return null
-        const data = (await response.json()) as { title?: string }
-        return data.title ?? null
-      } catch {
-        return null
-      }
+    (_event, videoUrl: string) => {
+      return fetchYouTubeTitle(videoUrl)
     },
   )
 }
@@ -386,7 +407,15 @@ if (profileConfigured) {
   // Flush pending data writes and stop server before quitting
   app.on('before-quit', () => {
     stopServer()
-    flushSave()
+    const saveResult = flushSave()
+    if (!saveResult.ok) {
+      console.error('[shutdown] Final campaign save failed during quit:', saveResult.error)
+      dialog.showErrorBox(
+        'Failed to save campaigns',
+        saveResult.error ??
+          'Your latest campaign changes could not be written to disk before Ambora exited.',
+      )
+    }
     flushLufsCache()
   })
 

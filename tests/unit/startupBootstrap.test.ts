@@ -9,18 +9,27 @@ const {
   browserWindowOptions,
   ipcHandleMap,
   ipcOnMap,
+  appEventHandlers,
   mockApp,
   mockProtocol,
   mockStartServer,
   mockShellOpenExternal,
   mockSetMainWindow,
   mockInitAutoUpdate,
+  mockShowErrorBox,
+  mockFlushSave,
 } = vi.hoisted(() => {
   const events: string[] = []
   const pathStore = new Map<string, string>()
   const browserWindowOptions: Array<Record<string, unknown>> = []
   const ipcHandleMap = new Map<string, (...args: unknown[]) => unknown>()
   const ipcOnMap = new Map<string, (...args: unknown[]) => void>()
+  const appEventHandlers = new Map<string, (...args: unknown[]) => void>()
+  const mockShowErrorBox = vi.fn()
+  const mockFlushSave = vi.fn(() => ({
+    ok: true as boolean,
+    error: undefined as string | undefined,
+  }))
 
   const mockApp = {
     isPackaged: false,
@@ -39,8 +48,9 @@ const {
         // Keep pending during module-bootstrap ordering tests so startup() does not launch windows.
       })
     }),
-    on: vi.fn((event: string) => {
+    on: vi.fn((event: string, listener?: (...args: unknown[]) => void) => {
       events.push(`on:${event}`)
+      if (listener) appEventHandlers.set(event, listener)
     }),
     exit: vi.fn((code: number) => {
       events.push(`exit:${code}`)
@@ -79,12 +89,15 @@ const {
     browserWindowOptions,
     ipcHandleMap,
     ipcOnMap,
+    appEventHandlers,
     mockApp,
     mockProtocol,
     mockStartServer,
     mockShellOpenExternal,
     mockSetMainWindow,
     mockInitAutoUpdate,
+    mockShowErrorBox,
+    mockFlushSave,
   }
 })
 
@@ -124,7 +137,7 @@ vi.mock('electron', () => ({
     }),
   },
   net: { fetch: vi.fn() },
-  dialog: { showErrorBox: vi.fn(), showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
+  dialog: { showErrorBox: mockShowErrorBox, showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
   desktopCapturer: { getSources: vi.fn() },
   session: {
     defaultSession: {
@@ -182,6 +195,13 @@ vi.mock('../../src/main/audioProbe', () => ({
 
 vi.mock('../../src/main/collectCampaignMedia', () => ({
   collectCampaignMedia: vi.fn(),
+  validateCollectRequestId: vi.fn((id: unknown) => (typeof id === 'string' && id ? id : null)),
+}))
+
+vi.mock('../../src/main/data', () => ({
+  loadCampaigns: vi.fn(() => ({ campaigns: [] })),
+  saveCampaigns: vi.fn(async () => ({ ok: true })),
+  flushSave: mockFlushSave,
 }))
 
 describe('main entry bootstrap order and fail-closed startup', () => {
@@ -197,6 +217,8 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     browserWindowOptions.length = 0
     ipcHandleMap.clear()
     ipcOnMap.clear()
+    appEventHandlers.clear()
+    mockFlushSave.mockReturnValue({ ok: true, error: undefined })
 
     tempRoot = mkdtempSync(join(tmpdir(), 'ambora-bootstrap-test-'))
     fakeAppData = join(tempRoot, 'AppData')
@@ -340,6 +362,7 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     // unauthorized senders, and that initAutoUpdate receives the IPC guard.
     const expectedHandles = [
       'data:get-campaigns',
+      'data:save-campaigns',
       'server:get-info',
       'audio:register-path',
       'audio:get-lufs',
@@ -350,12 +373,7 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'campaign:collect-media',
       'youtube:get-title',
     ]
-    const expectedOns = [
-      'data:save-campaigns',
-      'remote:state-update',
-      'remote:full-state',
-      'audio:cancel-lufs',
-    ]
+    const expectedOns = ['remote:state-update', 'remote:full-state', 'audio:cancel-lufs']
     expect([...ipcHandleMap.keys()].sort()).toEqual(expectedHandles.sort())
     expect([...ipcOnMap.keys()].sort()).toEqual(expectedOns.sort())
 
@@ -367,5 +385,13 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       expect(() => ipcOnMap.get(channel)?.(untrustedEvent)).not.toThrow()
     }
     expect(mockInitAutoUpdate).toHaveBeenCalledWith(expect.any(Function), expect.any(Function))
+
+    // Shutdown-time flushSave() failure must be logged and reported via dialog.showErrorBox
+    mockFlushSave.mockReturnValueOnce({ ok: false, error: 'ENOSPC: no space left on device' })
+    appEventHandlers.get('before-quit')?.()
+    expect(mockShowErrorBox).toHaveBeenCalledWith(
+      'Failed to save campaigns',
+      expect.stringContaining('ENOSPC'),
+    )
   })
 })

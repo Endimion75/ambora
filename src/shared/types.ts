@@ -130,6 +130,12 @@ export interface LoadCampaignsResult {
   error?: string
 }
 
+/** Result of persisting campaigns to disk (main → renderer via IPC). */
+export interface SaveCampaignsResult {
+  ok: boolean
+  error?: string
+}
+
 /** A phone currently connected to the local remote server. */
 export interface RemoteClientInfo {
   id: string

@@ -8,6 +8,10 @@ import { app, BrowserWindow } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import type { RemoteClientInfo, RemoteFullState, RemoteStateMessage } from '../shared/types'
 import { parseRemoteCommand } from '../shared/remoteCommand'
+import {
+  validateRemoteFullState,
+  validateRemoteStateMessage,
+} from '../shared/remoteStateValidation'
 
 /**
  * Preferred port. Tried first on every launch so a phone that bookmarked the
@@ -86,6 +90,7 @@ export function getAdvertisedHost(bindHost: string): string {
 let httpServer: ReturnType<typeof createServer> | null = null
 let wss: WebSocketServer | null = null
 let cachedState: RemoteFullState | null = null
+let cachedFullStateJson: string | null = null
 let mainWindow: BrowserWindow | null = null
 
 const clients = new Map<WebSocket, RemoteClientInfo>()
@@ -141,17 +146,38 @@ export function getLocalIP(): string {
   return '127.0.0.1'
 }
 
-export function broadcastToClients(message: RemoteStateMessage): void {
-  const data = JSON.stringify(message)
+export function broadcastToClients(message: RemoteStateMessage): boolean {
+  const validated = validateRemoteStateMessage(message)
+  if (!validated.ok) {
+    console.warn('[server] Dropped invalid remote state broadcast:', validated.error)
+    return false
+  }
+  const data = validated.serializedJson
   for (const client of clients.keys()) {
     if (client.readyState === WebSocket.OPEN) {
-      client.send(data)
+      try {
+        client.send(data)
+      } catch (error) {
+        console.warn('[server] Failed to send remote state update to client:', error)
+      }
     }
   }
+  return true
 }
 
-export function updateCachedState(state: RemoteFullState): void {
-  cachedState = state
+export function updateCachedState(state: RemoteFullState): boolean {
+  const validated = validateRemoteFullState(state)
+  if (!validated.ok) {
+    console.warn('[server] Ignored invalid remote full-state update:', validated.error)
+    return false
+  }
+  cachedState = validated.value
+  cachedFullStateJson = validated.serializedJson
+  return true
+}
+
+export function getCachedState(): RemoteFullState | null {
+  return cachedState
 }
 
 /**
@@ -259,10 +285,13 @@ export async function startServer(): Promise<StartedServerInfo> {
     clients.set(ws, clientInfo(request))
     notifyConnectionCount()
 
-    // Send cached state to new connection
-    if (cachedState) {
-      const msg: RemoteStateMessage = { type: 'full-state', payload: cachedState }
-      ws.send(JSON.stringify(msg))
+    // Send pre-validated, pre-serialized cached state to new connection
+    if (cachedFullStateJson) {
+      try {
+        ws.send(cachedFullStateJson)
+      } catch (error) {
+        console.warn('[server] Failed to send cached remote state to new client:', error)
+      }
     }
 
     ws.on('message', (raw) => {
