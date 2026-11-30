@@ -335,6 +335,73 @@ Remaining limitations:
   - OS-level Chromium sandbox enforcement and production read isolation have not been independently measured with external OS tooling.
   - Stage 3 hardening (WebSocket `Origin`/`Host` validation, `shell.openExternal` URL allowlist, IPC validation, and `'display-capture'`-aware permission handlers) remains pending.
 
+### Task 002-D1-A & 002-D1-B — Navigation, Popup, Permission & Display-Media Hardening (2026-11-30)
+
+- **Scope & decisions (following Task 002-D1-A investigation and Development Lesson 001)**:
+  - **External URLs & popups (Option A)**: Confirmed zero external links (`<a href>`, `window.open`, `target="_blank"`) exist in Ambora's desktop renderer UI. Removed automatic `shell.openExternal(details.url)` invocation and the unused `shell` import from `src/main/index.ts`; `setWindowOpenHandler` now unconditionally returns `{ action: 'deny' }`.
+  - **Navigation, redirects & webviews (`src/main/windowSecurity.ts` + `src/main/index.ts`)**:
+    - Explicitly set `webviewTag: false` in `BrowserWindow` `webPreferences` and unconditionally block `will-attach-webview` (`event.preventDefault()`).
+    - Restricted `will-navigate` and main-frame `will-redirect` (`details.isMainFrame === true`) to HTTP, exact authoritative `rendererTarget.origin`, and no embedded credentials, while preserving YouTube subframe redirects (`!details.isMainFrame`).
+    - In packaged mode (`!is.dev`), restricted desktop document navigation strictly to `/desktop` and `/desktop/...` so the desktop window (carrying `window.api`) cannot navigate onto the phone remote served at `/` on the same origin.
+    - Independently validated programmatic `win.loadURL()` targets via `assertAllowedProgrammaticLoadUrl()` because `will-navigate` does not fire for programmatic loads.
+    - Established trusted desktop window identity (`mainWindow = win` and `setMainWindow(win)`) and attached all window guards **before** calling `win.loadURL(...)`, and cleared `mainWindow` on `closed`.
+  - **Session permissions (`setPermissionCheckHandler` & `setPermissionRequestHandler`)**:
+    - Registered both handlers on `session.defaultSession` before creating any `BrowserWindow`, defaulting to deny for all permissions and all origins.
+    - Added a single scoped exception: Windows-only (`win32`) `'display-capture'` restricted to the current trusted desktop `WebContents`, `details.isMainFrame === true`, and exact `rendererTarget.origin` validated from each handler's documented fields (`requestingOrigin` / `securityOrigin` / `requestingUrl` / `embeddingOrigin`), rejecting missing, malformed, or conflicting fields without inferring frame trust from `webContents.getURL()`.
+  - **Windows YouTube AGC (`setDisplayMediaRequestHandler`)**:
+    - Hardened `setDisplayMediaRequestHandler` (registered on `win32` only) to require a live, non-detached requesting frame identical to `mainWindow.webContents.mainFrame`, exact `rendererTarget.origin` on both `request.securityOrigin` and live frame `origin`/`url`, and both `videoRequested === true` and `audioRequested === true` (matching `YouTubeAGC.ts`).
+    - Preserved existing `{ video: sources[0], audio: 'loopback' }` capture configuration and intentionally did not add a `userGesture` requirement (`AudioEngine.ts` starts `YouTubeAGC` asynchronously after crossfade, auto-advance, and remote triggers).
+    - Uses `callback(null)` for rejection, revalidates window/frame/origin after asynchronous `desktopCapturer.getSources()`, handles destroyed/navigated frames, empty sources, enumeration errors, and callback exceptions safely, and guarantees single callback invocation.
+  - **Temporary runtime diagnostics (`[window-security:diag]`)**:
+    - Added redacted diagnostic logging for `permission-check`, `permission-request`, and `display-media` decisions (handler type, permission, normalized origin-only fields, main-frame & trusted-window flags, media flags, `userGesture`, decision, and reason; never logging complete URLs, paths, tokens, media content, or campaign data). Kept strictly until owner runtime testing succeeds.
+- **Verified facts vs. residual limitations & runtime assumptions**:
+  - **Verified in `electron@45.5.0` typedefs**: `setPermissionRequestHandler` splits `'display-capture'` from `'media'` for both `getDisplayMedia()` and legacy `getUserMedia()` with `chromeMediaSource` constraints. Legacy `getUserMedia` with `chromeMediaSource` bypasses `setDisplayMediaRequestHandler` and relies on `setPermissionRequestHandler('display-capture')` — blocked for all subframes, foreign origins, and non-Windows platforms, with a residual limitation only for compromised JavaScript already executing inside the trusted Windows main frame.
+  - **Explicit security boundary**: Main-frame origin validation protects against navigation/redirect escape and cross-origin iframes (e.g. YouTube embeds), but does **not** protect against compromised JavaScript executing within the trusted desktop origin itself (including third-party scripts loaded directly into the main document such as `https://www.youtube.com/iframe_api`).
+  - **Runtime assumptions requiring targeted owner verification (Electron not launched during task)**:
+    - Confirm via `[window-security:diag]` under live Electron `45.5.0` how `getDisplayMedia()` interacts with `setPermissionCheckHandler` / `setPermissionRequestHandler` (`'display-capture'`), exact origin serialization (`securityOrigin` / `requestingOrigin` / `requestingUrl`), and whether YouTube playback, YouTube AGC (including crossfade/auto-advance/remote triggers), or Vite HMR/DevTools triggers any additional permission checks (such as `mediaKeySystem`, `fullscreen`, `storage-access`, `loopback-network`, or `local-network-access`).
+    - Confirm DevTools probes (`window.open('file:///C:/Windows/win.ini')`, `window.open('https://example.com')`, `window.location = 'https://example.com'`, file drop outside drop zones, `getUserMedia({ audio: true })`, `Notification.requestPermission()`) are cleanly denied with zero OS launches or window navigations.
+    - Remove temporary `[window-security:diag]` logging after runtime acceptance passes.
+  - IPC validation and WebSocket hardening remain deferred to their respective Stage 3 tasks.
+- **Automated verification (Task 002-D1-B)**:
+  - Added `tests/unit/windowSecurity.test.ts` (16 tests covering popup denial, navigation/programmatic load URL validation, packaged `/desktop` route enforcement, `will-attach-webview`, main-frame vs subframe `will-redirect`, default-deny permissions, trusted Windows `display-capture` exception, missing/foreign/subframe/conflicting origin rejection, pre/post-async display-media revalidation, failure/destroyed-frame/single-callback safety, and diagnostic redaction) and expanded `tests/unit/startupBootstrap.test.ts` (`webviewTag: false`, zero `shell.openExternal`, handler & trusted-window registration order before `loadURL`).
+  - `npm run test`: **36 files, 341 passed** (+16 new tests).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** repository-wide, and **0 total warnings** on `src/main/index.ts`, `src/main/windowSecurity.ts`, `tests/unit/windowSecurity.test.ts`, and `tests/unit/startupBootstrap.test.ts`.
+  - `npm run build`: **Pass** (`out/main/index.js` `75.25 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only the pre-existing `youtube-api.ts` chunk warning).
+  - Compiled `out/main/index.js` verified: zero `openExternal` calls; `sandbox: true` & `webviewTag: false`; `assertAllowedProgrammaticLoadUrl`, `will-attach-webview`, `will-navigate`, `will-redirect`, `setPermissionCheckHandler`, `setPermissionRequestHandler`, `setDisplayMediaRequestHandler` wired; Task 001 fail-closed bootstrap (`configureRuntimeProfile()` → `registerSchemesAsPrivileged` → `whenReady`) intact.
+
+### Task 002-D1-C — Final Cleanup & Runtime Acceptance (2026-11-30)
+
+- **Independent review & owner runtime acceptance**:
+  - Independent ChatGPT source-code review: **PASS WITH MINOR CORRECTIONS** (all resolved below).
+  - Owner runtime compatibility and security testing on Electron `45.5.0` (isolated `ambora-dev` profile): **PASS**:
+    - Local music (MP3/WAV), ambient layers, and soundboard playback succeeded.
+    - YouTube playback, crossfading, auto-advance, and desktop browser remote operation succeeded.
+    - Windows YouTube AGC succeeded, including an observed live display-media request with `userGesture: false`.
+    - Diagnostics observed **five allowed `display-capture` permission requests** and **five allowed `display-media` requests** from the trusted desktop main frame.
+    - Diagnostics observed denied `media`, `background-sync`, and `speaker-selection` permission checks with zero observed functional disruption.
+    - DevTools operation, popup denial (`window.open` without OS launches), microphone denial (`getUserMedia`), notification denial (`Notification.requestPermission`), and external main-frame navigation restriction tests all passed.
+- **Minor review corrections & diagnostic cleanup**:
+  - `src/main/windowSecurity.ts`:
+    - Guarded `createPermissionCheckHandler()` and `createPermissionRequestHandler()` defensively against absent (`undefined`/`null`) `details`, returning denial rather than throwing, while preserving optional Electron metadata handling.
+    - Required valid live `mainFrame.origin` and `mainFrame.url` during `createDisplayMediaRequestHandler()` validation both before and after asynchronous `desktopCapturer.getSources()`.
+    - Wrapped `getTrustedDesktopWebContents()` and display-media validation in `try/catch` so unexpected Electron destroyed-object/frame-validation exceptions fail closed via `respondOnce(null)` without unhandled promise rejections or duplicate callback invocations.
+    - Removed temporary `[window-security:diag]` logging and diagnostic-only helpers/types (`DiagnosticHandlerType`, `SecurityDiagnosticRecord`, `normalizeOriginForDiagnostic`, `logSecurityDiagnostic`) while retaining operational error/warning logging.
+  - `tests/unit/windowSecurity.test.ts` (18 tests): Removed the diagnostic-redaction-only test and unused diagnostic spies; added focused regression tests for absent permission `details`, missing live frame `origin`/`url` before and after async `getSources()`, and unexpected frame-validation exceptions without unhandled rejections or duplicate callbacks.
+  - `tests/unit/startupBootstrap.test.ts`: Added Windows `session.setDisplayMediaRequestHandler` registration ordering assertion (after `startServer` and before `BrowserWindow:new`).
+- **Automated verification (Task 002-D1-C)**:
+  - `npm run test`: **36 files, 343 passed** (18 in `windowSecurity.test.ts`, 4 in `startupBootstrap.test.ts`).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `npm run lint`: **Exit 0 — 0 errors**, **0 non-CRLF warnings** repository-wide, and **0 total warnings** on `src/main/index.ts`, `src/main/windowSecurity.ts`, `tests/unit/windowSecurity.test.ts`, and `tests/unit/startupBootstrap.test.ts`.
+  - `npm run build`: **Pass** (`out/main/index.js` `70.53 kB`, `out/preload/index.js` `3.62 kB`, renderer clean; only the pre-existing `youtube-api.ts` chunk warning).
+  - Compiled bundle verification: Confirmed zero occurrences of `window-security:diag`, `local-audio:diag`, `logSecurityDiagnostic`, `normalizeOriginForDiagnostic`, or `openExternal` across `out/main/index.js` and `out/preload/index.js`.
+- **Remaining limitations**:
+  - **Trusted-renderer compromise**: Main-frame origin validation does not protect against compromised JavaScript executing within the trusted desktop origin (including third-party scripts loaded directly into the main document such as `https://www.youtube.com/iframe_api`).
+  - **Legacy capture APIs**: Legacy `getUserMedia` with `chromeMediaSource` constraints bypasses `setDisplayMediaRequestHandler` and is governed by `setPermissionRequestHandler('display-capture')` — blocked for subframes, foreign origins, and non-Windows platforms, with residual exposure only if JavaScript inside the trusted Windows main frame is compromised.
+  - **Packaged runtime testing**: Packaged production builds (`http://localhost:<port>/desktop/` origin and `/desktop` route restriction) have not yet been smoke-tested on Electron `45.5.0`.
+  - **Untested live negative capture scenarios**: Negative display-media scenarios (such as a live cross-origin iframe `getDisplayMedia()` attempt, mid-enumeration frame destruction/navigation, or empty/failing `desktopCapturer.getSources()`) are verified via unit tests but have not been exercised in the live Electron runtime.
+  - **Pending Stage 3 tasks**: IPC validation and WebSocket hardening remain deferred to their respective tasks.
+
 ## Development Lesson 001 - Validate Before Implementing
 
 Date: 2026-11-30

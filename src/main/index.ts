@@ -1,6 +1,5 @@
 import {
   app,
-  shell,
   BrowserWindow,
   ipcMain,
   protocol,
@@ -30,6 +29,12 @@ import {
 import { cancelLufsRequest, flushLufsCache, getLufs } from './lufsCache'
 import { probeAudioFile } from './audioProbe'
 import { createLocalAudioProtocolHandler, resolveDesktopRendererTarget } from './localAudioProtocol'
+import {
+  assertAllowedProgrammaticLoadUrl,
+  attachWindowSecurityGuards,
+  registerSessionSecurityHandlers,
+  type DesktopNavigationPolicy,
+} from './windowSecurity'
 import { collectCampaignMedia } from './collectCampaignMedia'
 import { initAutoUpdate } from './autoUpdate'
 import type { Campaign, CollectMediaProgress } from '../shared/types'
@@ -40,7 +45,7 @@ let mainWindow: BrowserWindow | null = null
 const audioPathRegistry = new Map<string, string>()
 const audioTokenByPath = new Map<string, string>()
 
-function createWindow(rendererUrl: string): BrowserWindow {
+function createWindow(navPolicy: DesktopNavigationPolicy): BrowserWindow {
   // Create the browser window.
   const win = new BrowserWindow({
     title: `Ambora ${is.dev ? '(dev)' : `v${app.getVersion()}`}`,
@@ -56,6 +61,7 @@ function createWindow(rendererUrl: string): BrowserWindow {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: false,
       backgroundThrottling: false,
     },
   })
@@ -64,17 +70,30 @@ function createWindow(rendererUrl: string): BrowserWindow {
     win.show()
   })
 
-  win.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
-    return { action: 'deny' }
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null
+    }
   })
 
-  // HMR for renderer base on electron-vite cli.
-  // Load the validated loopback dev URL or the local Express /desktop/ URL
-  // so the renderer gets a proper HTTP origin that YouTube accepts for embedding.
-  win.loadURL(rendererUrl)
+  // Attach popup, webview, navigation, and main-frame redirect guards before
+  // any content is loaded into the window.
+  attachWindowSecurityGuards(win, navPolicy)
 
   return win
+}
+
+function openMainWindow(rendererUrl: string, navPolicy: DesktopNavigationPolicy): void {
+  // Independently validate programmatic loadURL target (will-navigate does not
+  // fire for programmatic webContents.loadURL calls).
+  const validatedUrl = assertAllowedProgrammaticLoadUrl(rendererUrl, navPolicy)
+  const win = createWindow(navPolicy)
+  // Establish trusted desktop window identity before renderer loading begins.
+  mainWindow = win
+  setMainWindow(win)
+  // Load the validated loopback dev URL or the local Express /desktop/ URL
+  // so the renderer gets a proper HTTP origin that YouTube accepts for embedding.
+  win.loadURL(validatedUrl)
 }
 
 function registerIpcHandlers(serverInfo: StartedServerInfo): void {
@@ -217,30 +236,6 @@ async function startup(): Promise<void> {
     optimizer.watchWindowShortcuts(window)
   })
 
-  // System-audio capture backs the YouTube AGC, and Electron supports
-  // `audio: 'loopback'` on Windows only. Registering this handler anywhere else
-  // would let the renderer trigger an OS screen-recording prompt for a capture
-  // that can never return an audio track — a scary permission dialog in exchange
-  // for nothing. With no handler registered, Electron denies getDisplayMedia
-  // outright, so the prompt cannot appear at all.
-  if (process.platform === 'win32') {
-    session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
-      try {
-        const sources = await desktopCapturer.getSources({ types: ['screen'] })
-        if (sources.length === 0) {
-          callback({})
-          return
-        }
-        callback({ video: sources[0], audio: 'loopback' })
-      } catch (error) {
-        // Previously swallowed, which made a failure here look like a mystery
-        // "no video stream was provided" rejection further down.
-        console.error('[display-media] could not enumerate screen sources:', error)
-        callback({})
-      }
-    })
-  }
-
   // Start the Express server first: in production the renderer loads from
   // http://localhost:<port>/desktop/, and the port it settled on has to reach
   // the local-audio CORS allowlist, the window, the pairing URL, and the QR code
@@ -251,9 +246,14 @@ async function startup(): Promise<void> {
     rendererUrlEnv: process.env['ELECTRON_RENDERER_URL'],
     serverPort: serverInfo.port,
   })
+  const navPolicy: DesktopNavigationPolicy = {
+    trustedOrigin: rendererTarget.origin,
+    isPackaged: !is.dev,
+  }
 
-  // Register custom protocol handler before creating any BrowserWindow so all
-  // renderer audio requests are served and strictly scoped to the desktop origin.
+  // Register custom protocol and session permission/display-media handlers
+  // before creating any BrowserWindow so every renderer request is governed by
+  // the authoritative desktop origin policy from initial load.
   protocol.handle(
     'local-audio',
     createLocalAudioProtocolHandler({
@@ -262,18 +262,22 @@ async function startup(): Promise<void> {
     }),
   )
 
+  registerSessionSecurityHandlers(session.defaultSession, {
+    policy: navPolicy,
+    getMainWindow: () => mainWindow,
+    getSources: () => desktopCapturer.getSources({ types: ['screen'] }),
+  })
+
   registerIpcHandlers(serverInfo)
 
-  mainWindow = createWindow(rendererTarget.url)
-  setMainWindow(mainWindow)
+  openMainWindow(rendererTarget.url, navPolicy)
   initAutoUpdate(() => mainWindow)
 
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
     if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow(rendererTarget.url)
-      setMainWindow(mainWindow)
+      openMainWindow(rendererTarget.url, navPolicy)
     }
   })
 }

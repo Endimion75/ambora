@@ -3,66 +3,98 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const { events, pathStore, browserWindowOptions, mockApp, mockProtocol, mockStartServer } =
-  vi.hoisted(() => {
-    const events: string[] = []
-    const pathStore = new Map<string, string>()
-    const browserWindowOptions: Array<Record<string, unknown>> = []
+const {
+  events,
+  pathStore,
+  browserWindowOptions,
+  mockApp,
+  mockProtocol,
+  mockStartServer,
+  mockShellOpenExternal,
+  mockSetMainWindow,
+} = vi.hoisted(() => {
+  const events: string[] = []
+  const pathStore = new Map<string, string>()
+  const browserWindowOptions: Array<Record<string, unknown>> = []
 
-    const mockApp = {
-      isPackaged: false,
-      isReady: vi.fn(() => false),
-      getPath: vi.fn((name: string) => {
-        events.push(`getPath:${name}`)
-        return pathStore.get(name) ?? ''
-      }),
-      setPath: vi.fn((name: string, value: string) => {
-        events.push(`setPath:${name}`)
-        pathStore.set(name, value)
-      }),
-      whenReady: vi.fn(() => {
-        events.push('whenReady')
-        return new Promise<void>(() => {
-          // Keep pending during module-bootstrap ordering tests so startup() does not launch windows.
-        })
-      }),
-      on: vi.fn((event: string) => {
-        events.push(`on:${event}`)
-      }),
-      exit: vi.fn((code: number) => {
-        events.push(`exit:${code}`)
-      }),
-      quit: vi.fn(),
-      getVersion: vi.fn(() => '0.10.0'),
+  const mockApp = {
+    isPackaged: false,
+    isReady: vi.fn(() => false),
+    getPath: vi.fn((name: string) => {
+      events.push(`getPath:${name}`)
+      return pathStore.get(name) ?? ''
+    }),
+    setPath: vi.fn((name: string, value: string) => {
+      events.push(`setPath:${name}`)
+      pathStore.set(name, value)
+    }),
+    whenReady: vi.fn(() => {
+      events.push('whenReady')
+      return new Promise<void>(() => {
+        // Keep pending during module-bootstrap ordering tests so startup() does not launch windows.
+      })
+    }),
+    on: vi.fn((event: string) => {
+      events.push(`on:${event}`)
+    }),
+    exit: vi.fn((code: number) => {
+      events.push(`exit:${code}`)
+    }),
+    quit: vi.fn(),
+    getVersion: vi.fn(() => '0.10.0'),
+  }
+
+  const mockProtocol = {
+    registerSchemesAsPrivileged: vi.fn(() => {
+      events.push('registerSchemesAsPrivileged')
+    }),
+    handle: vi.fn((scheme: string) => {
+      events.push(`protocol.handle:${scheme}`)
+    }),
+  }
+
+  const mockStartServer = vi.fn(async () => {
+    events.push('startServer')
+    return {
+      port: 3100,
+      host: '127.0.0.1',
+      advertisedHost: '127.0.0.1',
     }
-
-    const mockProtocol = {
-      registerSchemesAsPrivileged: vi.fn(() => {
-        events.push('registerSchemesAsPrivileged')
-      }),
-      handle: vi.fn((scheme: string) => {
-        events.push(`protocol.handle:${scheme}`)
-      }),
-    }
-
-    const mockStartServer = vi.fn(async () => {
-      events.push('startServer')
-      return {
-        port: 3100,
-        host: '127.0.0.1',
-        advertisedHost: '127.0.0.1',
-      }
-    })
-
-    return { events, pathStore, browserWindowOptions, mockApp, mockProtocol, mockStartServer }
   })
+
+  const mockShellOpenExternal = vi.fn()
+  const mockSetMainWindow = vi.fn(() => {
+    events.push('setMainWindow')
+  })
+
+  return {
+    events,
+    pathStore,
+    browserWindowOptions,
+    mockApp,
+    mockProtocol,
+    mockStartServer,
+    mockShellOpenExternal,
+    mockSetMainWindow,
+  }
+})
 
 vi.mock('electron', () => ({
   app: mockApp,
   protocol: mockProtocol,
-  shell: { openExternal: vi.fn() },
+  shell: { openExternal: mockShellOpenExternal },
   BrowserWindow: class {
-    webContents = { setWindowOpenHandler: vi.fn(), send: vi.fn() }
+    webContents = {
+      setWindowOpenHandler: vi.fn(() => {
+        events.push('webContents.setWindowOpenHandler')
+      }),
+      on: vi.fn((event: string) => {
+        events.push(`webContents.on:${event}`)
+      }),
+      send: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      mainFrame: { isDestroyed: vi.fn(() => false) },
+    }
     constructor(options: Record<string, unknown>) {
       events.push('BrowserWindow:new')
       browserWindowOptions.push(options)
@@ -78,7 +110,19 @@ vi.mock('electron', () => ({
   net: { fetch: vi.fn() },
   dialog: { showErrorBox: vi.fn(), showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
   desktopCapturer: { getSources: vi.fn() },
-  session: { defaultSession: { setDisplayMediaRequestHandler: vi.fn() } },
+  session: {
+    defaultSession: {
+      setPermissionCheckHandler: vi.fn(() => {
+        events.push('session.setPermissionCheckHandler')
+      }),
+      setPermissionRequestHandler: vi.fn(() => {
+        events.push('session.setPermissionRequestHandler')
+      }),
+      setDisplayMediaRequestHandler: vi.fn(() => {
+        events.push('session.setDisplayMediaRequestHandler')
+      }),
+    },
+  },
 }))
 
 vi.mock('@electron-toolkit/utils', () => ({
@@ -97,7 +141,7 @@ vi.mock('../../src/main/server', () => ({
   broadcastToClients: vi.fn(),
   updateCachedState: vi.fn(),
   getConnectedClients: vi.fn(() => []),
-  setMainWindow: vi.fn(),
+  setMainWindow: mockSetMainWindow,
   resolveServerConfig: vi.fn(() => ({
     host: '127.0.0.1',
     defaultPort: 3100,
@@ -228,20 +272,50 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: false,
       backgroundThrottling: false,
     })
     expect(webPreferences.webSecurity).not.toBe(false)
     expect(String(webPreferences.preload)).toMatch(/preload[\\/]index\.js$/)
+    expect(mockShellOpenExternal).not.toHaveBeenCalled()
 
-    // Protocol handler must be registered after startServer() resolves the port
-    // and before BrowserWindow is constructed or loads the renderer URL.
+    // Protocol and session security handlers must be registered after
+    // startServer() resolves the port and before BrowserWindow is constructed.
+    // Window guards and trusted window identity must be established before
+    // loadURL begins.
     const startServerIdx = events.indexOf('startServer')
     const handleIdx = events.indexOf('protocol.handle:local-audio')
+    const permCheckIdx = events.indexOf('session.setPermissionCheckHandler')
+    const permReqIdx = events.indexOf('session.setPermissionRequestHandler')
+    const displayMediaIdx = events.indexOf('session.setDisplayMediaRequestHandler')
     const windowIdx = events.indexOf('BrowserWindow:new')
+    const openHandlerIdx = events.indexOf('webContents.setWindowOpenHandler')
+    const webviewIdx = events.indexOf('webContents.on:will-attach-webview')
+    const navIdx = events.indexOf('webContents.on:will-navigate')
+    const redirectIdx = events.indexOf('webContents.on:will-redirect')
+    const setMainWinIdx = events.indexOf('setMainWindow')
     const loadUrlIdx = events.findIndex((entry) => entry.startsWith('BrowserWindow:loadURL:'))
+
     expect(startServerIdx).toBeGreaterThan(-1)
     expect(handleIdx).toBeGreaterThan(startServerIdx)
+    expect(permCheckIdx).toBeGreaterThan(startServerIdx)
+    expect(permReqIdx).toBeGreaterThan(startServerIdx)
+    if (process.platform === 'win32') {
+      expect(displayMediaIdx).toBeGreaterThan(startServerIdx)
+      expect(windowIdx).toBeGreaterThan(displayMediaIdx)
+    }
     expect(windowIdx).toBeGreaterThan(handleIdx)
-    expect(loadUrlIdx).toBeGreaterThan(windowIdx)
+    expect(windowIdx).toBeGreaterThan(permCheckIdx)
+    expect(windowIdx).toBeGreaterThan(permReqIdx)
+    expect(openHandlerIdx).toBeGreaterThan(windowIdx)
+    expect(webviewIdx).toBeGreaterThan(windowIdx)
+    expect(navIdx).toBeGreaterThan(windowIdx)
+    expect(redirectIdx).toBeGreaterThan(windowIdx)
+    expect(setMainWinIdx).toBeGreaterThan(windowIdx)
+    expect(loadUrlIdx).toBeGreaterThan(openHandlerIdx)
+    expect(loadUrlIdx).toBeGreaterThan(webviewIdx)
+    expect(loadUrlIdx).toBeGreaterThan(navIdx)
+    expect(loadUrlIdx).toBeGreaterThan(redirectIdx)
+    expect(loadUrlIdx).toBeGreaterThan(setMainWinIdx)
   })
 })
