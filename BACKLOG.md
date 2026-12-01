@@ -14,18 +14,21 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                                                                       |
-| --- | ---------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                            |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                          |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                            |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                            |
-| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)  |
-| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                    |
-| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`3190218`, manual acceptance passed)                    |
-| F09 | Custom Collect Media destination                           | Medium   | Implemented - Task 008-C / 008-C-R1 (`dev/media-management`, 008-C passed; R1 pending check) |
-| F11 | Show audio file in Explorer                                | Medium   | Implemented - Task 008-C / 008-C-R1 (`dev/media-management`, 008-C passed; R1 pending check) |
-| F12 | Remember last audio picker directory                       | Medium   | Implemented - Task 008-C / 008-C-R1 (`dev/media-management`, 008-C passed; R1 pending check) |
+| ID  | Feature                                                    | Priority | Status                                                                                      |
+| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                           |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                         |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                           |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                           |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied) |
+| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                   |
+| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`3190218`, manual acceptance passed)                   |
+| F09 | Custom Collect Media destination                           | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed)                   |
+| F11 | Show audio file in Explorer                                | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed)                   |
+| F12 | Remember last audio picker directory                       | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed)                   |
+| F10 | Campaign search and keyboard shortcut                      | Medium   | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                |
+| F14 | Reset saved positions confirmation                         | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                |
+| F15 | Campaign audio checking progress indicator                 | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                |
 
 ## Deferred functionality
 
@@ -33,10 +36,7 @@ Deferral does not mean rejection.
 | --- | ----------------------------------------- | -------- | ------------------------------------------------------- |
 | F01 | Live individual ambient layer volume      | Medium   | Deferred in favour of named ambience presets (Task 005) |
 | F02 | Live interval and probability adjustments | Medium   | Deferred in favour of named ambience presets (Task 005) |
-| F10 | Campaign search and keyboard shortcut     | Medium   | Elettrico mixer branch, d957bda                         |
 | F13 | YouTube audio level metering              | Medium   | Investigate existing AGC mechanism                      |
-| F14 | Reset saved positions confirmation        | Low      | Small usability improvement                             |
-| F15 | Campaign loading and probing indicators   | Low      | Elettrico climate controls branch                       |
 | F16 | Remote synchronization coalescing         | Low      | Elettrico climate controls branch                       |
 | F17 | Light theme and contrast improvements     | Low      | Elettrico mixer branch                                  |
 | F18 | Development latency diagnostics           | Low      | Elettrico climate controls branch                       |
@@ -149,6 +149,38 @@ and `elettrico/feature/climate-card-controls`):
   playback or modifying campaign paths, while preserving warnings for genuinely
   missing, inaccessible, or decode-unplayable files and keeping desktop and
   phone remote indicators synchronized.
+
+### F10 / F14 / F15 - Final usability improvements
+
+Implemented in Task 008-D (`dev/usability-polish`, selectively adapted from
+Elettrico's `elettrico/feature/general-controls-and-mixer`, commit `d957bda`,
+and `elettrico/feature/climate-card-controls`):
+
+- **F10 (Search active campaign)**: Added a compact collapsible campaign search
+  panel in the sidebar (available across both `Campaigns` and `Live` modes) with
+  `Ctrl+F` (`Cmd+F` on macOS), keyboard navigation, two-step `Escape` (clear
+  query then close), and soundboard shortcut suppression while typing or
+  navigating search. Searches climates, music tracks, ambient layers, ambient
+  clips, named ambience presets, soundboard sounds, and local filenames/paths
+  within the selected campaign using case-insensitive multi-term matching, a
+  3-character minimum query length, category grouping, bounded scrollable
+  results (`40` max), and disambiguating context. Navigating opens the
+  corresponding climate tab (`Music` or `Ambient`, expanding clip layers as
+  needed) or soundboard content without starting audio, changing the active
+  playback climate, modifying configuration, or applying presets automatically.
+- **F14 (Confirm reset saved positions)**: Wrapped the existing **Reset saved
+  positions** button in an `AlertDialog` explaining that saved playback
+  positions and play-once history will be reset without interrupting currently
+  playing audio. Cancel has no effect; Confirm reuses `resetClimatePositions()`
+  unchanged.
+- **F15 (Audio checking progress)**: Unified initial probing, campaign-switch
+  unavailable revalidation, and manual **Refresh media availability** in
+  `mediaAvailability.ts` (removing duplicate competing mount probes in
+  `ClimateGrid`, `ClimateDetail`, and `Soundboard`) and added an unobtrusive
+  per-campaign progress bar inside sidebar campaign rows using actual
+  deduplicated `completed`/`total` counts without fabricating progress,
+  blocking the UI, or emitting unnecessary remote sync updates, clearing
+  reliably on completion, failure, cancellation, deletion, or supersession.
 
 ### F13 - YouTube metering
 

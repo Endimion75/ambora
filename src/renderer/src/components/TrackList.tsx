@@ -11,6 +11,7 @@ import { isTrackEnabled } from '../../../shared/track'
 interface TrackListProps {
   climateId: string
   tracks: Track[]
+  highlightedTrackId?: string
   onDeleteTrack: (trackId: string) => void
   onToggleTrackEnabled: (trackId: string, enabled: boolean) => void
   climateColor?: string
@@ -21,6 +22,7 @@ interface TrackListProps {
 export function TrackList({
   climateId,
   tracks,
+  highlightedTrackId,
   onDeleteTrack,
   onToggleTrackEnabled,
   climateColor,
@@ -105,6 +107,7 @@ export function TrackList({
           <TrackListItem
             key={track.id}
             track={track}
+            isSearchHighlighted={highlightedTrackId === track.id}
             gripRef={(element) => {
               if (element) gripRefs.current.set(track.id, element)
               else gripRefs.current.delete(track.id)

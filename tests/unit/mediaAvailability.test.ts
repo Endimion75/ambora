@@ -4,7 +4,10 @@ import type { Campaign } from '../../src/shared/types'
 vi.hoisted(() => {
   if (typeof globalThis.window === 'undefined') {
     globalThis.window = {
-      api: { platform: 'linux' },
+      api: {
+        platform: 'linux',
+        saveCampaigns: async () => ({ ok: true }),
+      },
     } as unknown as Window & typeof globalThis
   }
 })
@@ -16,10 +19,13 @@ import { useDiagnosticsStore } from '../../src/renderer/src/store/diagnosticsSto
 import { useAudioStore } from '../../src/renderer/src/store/audioStore'
 import {
   __resetMediaAvailabilityForTests,
+  checkCampaignMediaOnActivate,
+  probeUnprobedCampaignMedia,
   refreshCampaignMediaAvailability,
   revalidateUnavailableCampaignMedia,
   shouldClearDiagnosticOnProbeSuccess,
 } from '../../src/renderer/src/lib/mediaAvailability'
+import type { ProbeProgress } from '../../src/renderer/src/store/diagnosticsStore'
 import { AudioEngine, type ITrackPlayer } from '../../src/renderer/src/audio/AudioEngine'
 import type { ProbeResult } from '../../src/renderer/src/audio/probeTrack'
 
@@ -419,5 +425,215 @@ describe('Task 008-C-R1 — Media availability recovery', () => {
       internal.channelA = prevChannelA
       useAudioStore.getState().setIsPlaying(prevPlaying)
     }
+  })
+
+  it('tracks actual completed/total progress for initial probing, automatic revalidation, and manual refresh without fabricating progress', async () => {
+    const snapshots: Array<ProbeProgress | undefined> = []
+    const unsub = useDiagnosticsStore.subscribe((state, prev) => {
+      if (state.probeProgressByCampaign['camp-1'] !== prev.probeProgressByCampaign['camp-1']) {
+        snapshots.push(state.probeProgressByCampaign['camp-1'])
+      }
+    })
+
+    try {
+      // 1. Initial activation pass probes all 5 unique local files once
+      const initialResult = await checkCampaignMediaOnActivate('camp-1', {
+        probeTrack: async (filePath) =>
+          filePath.includes('\\Gone\\')
+            ? { ok: false, reason: 'No such file or directory' }
+            : { ok: true },
+        clearFailedTrackIds: () => undefined,
+      })
+      expect(initialResult).toEqual({
+        campaignId: 'camp-1',
+        checked: 5,
+        available: 4,
+        recovered: 0,
+        unavailable: 1,
+      })
+      expect(snapshots).toEqual([
+        { campaignId: 'camp-1', completed: 0, total: 5, mode: 'initial' },
+        { campaignId: 'camp-1', completed: 1, total: 5, mode: 'initial' },
+        { campaignId: 'camp-1', completed: 2, total: 5, mode: 'initial' },
+        { campaignId: 'camp-1', completed: 3, total: 5, mode: 'initial' },
+        { campaignId: 'camp-1', completed: 4, total: 5, mode: 'initial' },
+        { campaignId: 'camp-1', completed: 5, total: 5, mode: 'initial' },
+        undefined,
+      ])
+
+      // 2. Subsequent activation revalidates ONLY the 1 unavailable asset with mode 'revalidate'
+      snapshots.length = 0
+      const revalidateResult = await checkCampaignMediaOnActivate('camp-1', {
+        probeTrack: async () => ({ ok: true }),
+        clearFailedTrackIds: () => undefined,
+      })
+      expect(revalidateResult).toEqual({
+        campaignId: 'camp-1',
+        checked: 1,
+        available: 1,
+        recovered: 1,
+        unavailable: 0,
+      })
+      expect(snapshots).toEqual([
+        { campaignId: 'camp-1', completed: 0, total: 1, mode: 'revalidate' },
+        { campaignId: 'camp-1', completed: 1, total: 1, mode: 'revalidate' },
+        undefined,
+      ])
+
+      // 3. All assets probed & healthy -> activation check emits zero probes and zero fabricated progress
+      snapshots.length = 0
+      const probeSpy = vi.fn(async () => ({ ok: true }))
+      const noopResult = await checkCampaignMediaOnActivate('camp-1', {
+        probeTrack: probeSpy,
+        clearFailedTrackIds: () => undefined,
+      })
+      expect(noopResult.checked).toBe(0)
+      expect(probeSpy).not.toHaveBeenCalled()
+      expect(snapshots).toEqual([])
+
+      // 4. Manual refresh rechecks all 5 local files with mode 'refresh' and clears on completion
+      const refreshResult = await refreshCampaignMediaAvailability('camp-1', {
+        probeTrack: async () => ({ ok: true }),
+        clearFailedTrackIds: () => undefined,
+      })
+      expect(refreshResult.checked).toBe(5)
+      expect(snapshots[0]).toEqual({
+        campaignId: 'camp-1',
+        completed: 0,
+        total: 5,
+        mode: 'refresh',
+      })
+      expect(snapshots[snapshots.length - 2]).toEqual({
+        campaignId: 'camp-1',
+        completed: 5,
+        total: 5,
+        mode: 'refresh',
+      })
+      expect(snapshots[snapshots.length - 1]).toBeUndefined()
+    } finally {
+      unsub()
+    }
+  })
+
+  it('clears progress indicators on cancellation, probe failure, and supersession without clobbering newer or other-campaign checks', async () => {
+    const camp2 = makeCampaign({ id: 'camp-2', name: 'Other Campaign' })
+    useCampaignStore.setState({
+      campaigns: [makeCampaign(), camp2],
+      activeCampaignId: 'camp-1',
+    })
+
+    // 1. Cancellation via AbortSignal clears progress immediately and stops remaining probes
+    const controller = new AbortController()
+    let resolveFirst!: (result: ProbeResult) => void
+    let calls = 0
+    const cancelledPromise = probeUnprobedCampaignMedia('camp-1', {
+      signal: controller.signal,
+      probeTrack: () => {
+        calls += 1
+        if (calls === 1) {
+          return new Promise<ProbeResult>((resolve) => {
+            resolveFirst = resolve
+          })
+        }
+        return Promise.resolve({ ok: true })
+      },
+      clearFailedTrackIds: () => undefined,
+    })
+
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']).toEqual({
+      campaignId: 'camp-1',
+      completed: 0,
+      total: 5,
+      mode: 'initial',
+    })
+
+    controller.abort()
+    // Progress clears synchronously on abort even before the pending probe settles
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']).toBeUndefined()
+
+    resolveFirst({ ok: true })
+    const cancelledResult = await cancelledPromise
+    expect(cancelledResult.cancelled).toBe(true)
+    expect(calls).toBe(1)
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']).toBeUndefined()
+
+    // 2. Failure (thrown error) clears progress and releases manual refresh lock
+    await expect(
+      refreshCampaignMediaAvailability('camp-1', {
+        probeTrack: async () => {
+          throw new Error('Unexpected IPC failure')
+        },
+        clearFailedTrackIds: () => undefined,
+      }),
+    ).rejects.toThrow('Unexpected IPC failure')
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']).toBeUndefined()
+
+    // 3. Supersession: older automatic check resolving later does NOT erase newer manual refresh progress
+    let resolveAuto!: (result: ProbeResult) => void
+    const autoPromise = probeUnprobedCampaignMedia('camp-1', {
+      probeTrack: () =>
+        new Promise<ProbeResult>((resolve) => {
+          resolveAuto = resolve
+        }),
+      clearFailedTrackIds: () => undefined,
+    })
+
+    let resolveManual!: (result: ProbeResult) => void
+    let manualCalls = 0
+    const manualPromise = refreshCampaignMediaAvailability('camp-1', {
+      probeTrack: () => {
+        manualCalls += 1
+        if (manualCalls === 1) {
+          return new Promise<ProbeResult>((resolve) => {
+            resolveManual = resolve
+          })
+        }
+        return Promise.resolve({ ok: true })
+      },
+      clearFailedTrackIds: () => undefined,
+    })
+
+    // Start independent check on camp-2 concurrently
+    let resolveCamp2!: (result: ProbeResult) => void
+    const camp2Promise = probeUnprobedCampaignMedia('camp-2', {
+      probeTrack: () =>
+        new Promise<ProbeResult>((resolve) => {
+          resolveCamp2 = resolve
+        }),
+      clearFailedTrackIds: () => undefined,
+    })
+
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']?.mode).toBe('refresh')
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-2']?.mode).toBe('initial')
+
+    // Superseded auto pass settles -> camp-1 refresh progress must remain intact!
+    resolveAuto({ ok: true })
+    const autoResult = await autoPromise
+    expect(autoResult.superseded).toBe(true)
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']).toEqual({
+      campaignId: 'camp-1',
+      completed: 0,
+      total: 5,
+      mode: 'refresh',
+    })
+
+    // Finish manual refresh on camp-1 -> clears camp-1 while camp-2 stays active
+    resolveManual({ ok: true })
+    await manualPromise
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-1']).toBeUndefined()
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-2']).toEqual({
+      campaignId: 'camp-2',
+      completed: 0,
+      total: 5,
+      mode: 'initial',
+    })
+
+    // Deleting camp-2 clears its progress and cancels cleanly
+    useCampaignStore.getState().deleteCampaign('camp-2')
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-2']).toBeUndefined()
+    resolveCamp2({ ok: true })
+    const camp2Result = await camp2Promise
+    expect(camp2Result.cancelled).toBe(true)
+    expect(useDiagnosticsStore.getState().probeProgressByCampaign['camp-2']).toBeUndefined()
   })
 })

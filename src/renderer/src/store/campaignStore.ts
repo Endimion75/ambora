@@ -476,6 +476,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
     if (deleted) {
       useAmbientPresetStore.getState().clearClimates(deleted.climates.map((cl) => cl.id))
     }
+    useDiagnosticsStore.getState().clearProbeProgress(id)
     const campaigns = get().campaigns.filter((c) => c.id !== id)
     const activeCampaignId = get().activeCampaignId === id ? null : get().activeCampaignId
     set({ campaigns, activeCampaignId })

@@ -6,23 +6,28 @@ import { ACCEPTED_AUDIO_EXTENSIONS } from '@/lib/constants'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useAudioStore } from '@/store/audioStore'
 import { useAudioEngine } from '@/hooks/useAudioEngine'
+import type { ClimateNavigationRequest } from '@/lib/campaignSearch'
 import type { Campaign } from '@/lib/types'
 import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
-import { shouldClearDiagnosticOnProbeSuccess } from '@/lib/mediaAvailability'
-import { probeLocalTrack } from '@/audio/probeTrack'
-import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 
 interface ClimateGridProps {
   campaign: Campaign
+  selectedClimateId: string | null
+  onSelectClimate: (climateId: string | null) => void
+  climateNavigation: ClimateNavigationRequest | null
 }
 
-export function ClimateGrid({ campaign }: ClimateGridProps): React.JSX.Element {
+export function ClimateGrid({
+  campaign,
+  selectedClimateId,
+  onSelectClimate,
+  climateNavigation,
+}: ClimateGridProps): React.JSX.Element {
   const { createClimate, duplicateClimate, addTrack, reorderClimates } = useCampaignStore()
   const { activeClimateId, isPlaying, isFadingToSilence, fadeAnimations, clearAllFadeAnimations } =
     useAudioStore()
   const audioEngine = useAudioEngine()
-  const [selectedClimateId, setSelectedClimateId] = useState<string | null>(null)
   const [draggedClimateId, setDraggedClimateId] = useState<string | null>(null)
   const [reorderTargetId, setReorderTargetId] = useState<string | null>(null)
   const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -48,51 +53,9 @@ export function ClimateGrid({ campaign }: ClimateGridProps): React.JSX.Element {
     }
   }, [fadeAnimations, clearAllFadeAnimations])
 
-  // Check all local assets while the grid is open, including ambient clips.
-  useEffect(() => {
-    const assets = campaign.climates.flatMap((climate) => [
-      ...climate.tracks
-        .filter((track) => track.source === 'local')
-        .map((track) => ({ id: track.id, localFilePath: track.localFilePath ?? '' })),
-      ...(climate.ambientLayers ?? []).flatMap((layer) =>
-        layer.clips.map((clip) => ({ id: clip.id, localFilePath: clip.localFilePath })),
-      ),
-    ])
-    const unprobed = assets.filter((asset) => !useDiagnosticsStore.getState().hasProbed(asset.id))
-    if (unprobed.length === 0) return
-
-    let cancelled = false
-    void (async () => {
-      for (const asset of unprobed) {
-        // React Strict Mode runs effects twice in development. Finish the one
-        // in-flight probe, but do not continue scanning the cancelled pass.
-        if (cancelled) break
-        const diagnostics = useDiagnosticsStore.getState()
-        if (diagnostics.hasProbed(asset.id)) continue
-        diagnostics.markProbed(asset.id)
-        const { ok, reason } = await probeLocalTrack(asset.localFilePath)
-        const latest = useDiagnosticsStore.getState()
-        // If the asset was removed and forgotten while its probe was in flight, skip writing stale diagnostics.
-        if (!latest.hasProbed(asset.id)) continue
-        if (!ok) {
-          latest.setUnplayable(asset.id, {
-            source: 'probe',
-            reason: reason ?? 'File could not be opened',
-          })
-        } else if (shouldClearDiagnosticOnProbeSuccess(latest.unplayable[asset.id])) {
-          latest.clearUnplayable(asset.id)
-        }
-      }
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [campaign.climates])
-
   function handleAddClimate(): void {
     const climate = createClimate(campaign.id, 'New Climate')
-    if (climate) setSelectedClimateId(climate.id)
+    if (climate) onSelectClimate(climate.id)
   }
 
   function handleDuplicateClimate(climateId: string): void {
@@ -149,7 +112,10 @@ export function ClimateGrid({ campaign }: ClimateGridProps): React.JSX.Element {
       <ClimateDetail
         climate={selectedClimate}
         campaign={campaign}
-        onClose={() => setSelectedClimateId(null)}
+        onClose={() => onSelectClimate(null)}
+        navigationRequest={
+          climateNavigation?.climateId === selectedClimate.id ? climateNavigation : null
+        }
       />
     )
   }
@@ -166,7 +132,7 @@ export function ClimateGrid({ campaign }: ClimateGridProps): React.JSX.Element {
           isFadingToSilence={climate.id === activeClimateId && isFadingToSilence}
           isSelected={false}
           fadeAnimation={fadeAnimations.find((fa) => fa.climateId === climate.id)}
-          onClick={() => setSelectedClimateId(climate.id)}
+          onClick={() => onSelectClimate(climate.id)}
           onPlay={() => {
             if (climate.id === activeClimateId) {
               if (isFadingToSilence) return

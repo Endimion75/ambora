@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Play, Settings, Plus, Square, Upload } from 'lucide-react'
 import {
   AlertDialog,
@@ -30,11 +30,10 @@ import { useCampaignStore } from '@/store/campaignStore'
 import { useAudioStore } from '@/store/audioStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import { useAudioEngine } from '@/hooks/useAudioEngine'
-import { probeLocalTrack } from '@/audio/probeTrack'
+import type { ClimateNavigationRequest, ClimateSearchTab } from '@/lib/campaignSearch'
 import type { Campaign, Climate, Track } from '@/lib/types'
 import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
-import { shouldClearDiagnosticOnProbeSuccess } from '@/lib/mediaAvailability'
 import { isInternalReorderDrag } from '@/lib/reorderItems'
 import { resolveTrackClickAction } from '@/lib/trackPlaybackState'
 import { normalizeRemoteLabel, remoteLabelFallback } from '../../../shared/remoteLabel'
@@ -44,12 +43,14 @@ interface ClimateDetailProps {
   climate: Climate
   campaign: Campaign
   onClose: () => void
+  navigationRequest?: ClimateNavigationRequest | null
 }
 
 export function ClimateDetail({
   climate,
   campaign,
   onClose,
+  navigationRequest = null,
 }: ClimateDetailProps): React.JSX.Element {
   const campaignId = campaign.id
   const { updateClimate, deleteClimate, addTrack, removeTrack, reorderTracks, setTrackEnabled } =
@@ -61,6 +62,55 @@ export function ClimateDetail({
   const [addTrackOpen, setAddTrackOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  const activeNavRequest = navigationRequest?.climateId === climate.id ? navigationRequest : null
+  const tabKey = `${climate.id}:${String(activeNavRequest?.requestId ?? 0)}`
+  const [tabState, setTabState] = useState<{ key: string; tab: ClimateSearchTab }>({
+    key: tabKey,
+    tab: activeNavRequest?.tab ?? 'music',
+  })
+  const activeTab: ClimateSearchTab =
+    tabState.key === tabKey ? tabState.tab : (activeNavRequest?.tab ?? 'music')
+
+  const [clearedHighlightRequestId, setClearedHighlightRequestId] = useState(0)
+  const highlightRequestId =
+    activeNavRequest && activeNavRequest.requestId !== clearedHighlightRequestId
+      ? activeNavRequest.requestId
+      : 0
+  const highlightedTrackId = highlightRequestId > 0 ? activeNavRequest?.trackId : undefined
+  const highlightedLayerId =
+    highlightRequestId > 0 && !activeNavRequest?.clipId ? activeNavRequest?.layerId : undefined
+  const highlightedClipId = highlightRequestId > 0 ? activeNavRequest?.clipId : undefined
+  const highlightPresetToolbar = highlightRequestId > 0 && Boolean(activeNavRequest?.presetId)
+
+  useEffect(() => {
+    if (!activeNavRequest) return
+    const reqId = activeNavRequest.requestId
+    const frame = requestAnimationFrame(() => {
+      const root = containerRef.current
+      if (!root) return
+      let selector: string | null = null
+      if (activeNavRequest.trackId) {
+        selector = `[data-track-id="${CSS.escape(activeNavRequest.trackId)}"]`
+      } else if (activeNavRequest.clipId) {
+        selector = `[data-ambient-clip-id="${CSS.escape(activeNavRequest.clipId)}"]`
+      } else if (activeNavRequest.layerId) {
+        selector = `[data-ambient-layer-id="${CSS.escape(activeNavRequest.layerId)}"]`
+      } else if (activeNavRequest.presetId) {
+        selector = '[data-ambient-preset-toolbar]'
+      }
+      if (!selector) return
+      root.querySelector(selector)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+    const timer = window.setTimeout(() => {
+      setClearedHighlightRequestId(reqId)
+    }, 1800)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
+  }, [activeNavRequest])
 
   const {
     isEditing: nameIsEditing,
@@ -89,50 +139,6 @@ export function ClimateDetail({
       void audioEngine.activateClimate(climate)
     }
   }
-
-  // Proactively probe local files for decodability so unplayable tracks are
-  // flagged before playback. Uses main-process FFmpeg (same allowlist as import)
-  // so climate open does not spin HTMLAudioElements against local-audio://.
-  // Runs on open and whenever the track list changes. Sequential to keep it
-  // gentle, and deduped via the store's `probed` set.
-  useEffect(() => {
-    const localTracks = climate.tracks
-      .filter((t) => t.source === 'local' && t.localFilePath)
-      .map((t) => ({ id: t.id, localFilePath: t.localFilePath! }))
-    // Ambient clips are always local files, so they get the same up-front check.
-    const ambientClips = (climate.ambientLayers ?? []).flatMap((layer) =>
-      layer.clips.map((c) => ({ id: c.id, localFilePath: c.localFilePath })),
-    )
-    const toProbe = [...localTracks, ...ambientClips].filter(
-      (t) => !useDiagnosticsStore.getState().hasProbed(t.id),
-    )
-    if (toProbe.length === 0) return
-
-    let cancelled = false
-    void (async () => {
-      for (const track of toProbe) {
-        if (cancelled) return
-        const store = useDiagnosticsStore.getState()
-        store.markProbed(track.id)
-        const { ok, reason } = await probeLocalTrack(track.localFilePath)
-        if (cancelled) return
-        if (!ok) {
-          store.setUnplayable(track.id, {
-            source: 'probe',
-            reason: reason ?? 'File could not be opened',
-          })
-        } else if (shouldClearDiagnosticOnProbeSuccess(store.unplayable[track.id])) {
-          // File now loads — clear stale probe or missing-file playback flags.
-          // Genuine Chromium-only decode errors stay flagged until playback succeeds.
-          store.clearUnplayable(track.id)
-        }
-      }
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [climate.id, climate.tracks, climate.ambientLayers])
 
   function handleDeleteClimate(): void {
     if (useAudioStore.getState().activeClimateId === climate.id) {
@@ -234,7 +240,7 @@ export function ClimateDetail({
 
   return (
     <>
-      <div className="min-w-0 px-8 pb-8">
+      <div ref={containerRef} className="min-w-0 px-8 pb-8">
         {/* Header row */}
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="icon-sm" onClick={onClose}>
@@ -381,7 +387,12 @@ export function ClimateDetail({
 
         {/* Music and ambient are separate tabs so a climate with many tracks and
             many layers stays readable. */}
-        <Tabs defaultValue="music">
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) =>
+            setTabState({ key: tabKey, tab: value === 'ambient' ? 'ambient' : 'music' })
+          }
+        >
           <TabsList>
             <TabsTrigger value="music">Music ({climate.tracks.length})</TabsTrigger>
             <TabsTrigger value="ambient">Ambient ({ambientLayerCount})</TabsTrigger>
@@ -472,6 +483,7 @@ export function ClimateDetail({
               <TrackList
                 climateId={climate.id}
                 tracks={climate.tracks}
+                highlightedTrackId={highlightedTrackId}
                 onDeleteTrack={handleDeleteTrack}
                 onToggleTrackEnabled={(trackId, enabled) =>
                   setTrackEnabled(campaignId, climate.id, trackId, enabled)
@@ -484,8 +496,18 @@ export function ClimateDetail({
           </TabsContent>
 
           <TabsContent value="ambient" className="mt-4">
-            <AmbientPresetToolbar campaignId={campaignId} climate={climate} />
-            <AmbientLayerList campaign={campaign} climate={climate} />
+            <AmbientPresetToolbar
+              campaignId={campaignId}
+              climate={climate}
+              highlighted={highlightPresetToolbar}
+            />
+            <AmbientLayerList
+              campaign={campaign}
+              climate={climate}
+              navigationRequest={activeNavRequest}
+              highlightedLayerId={highlightedLayerId}
+              highlightedClipId={highlightedClipId}
+            />
           </TabsContent>
         </Tabs>
       </div>

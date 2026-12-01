@@ -14,6 +14,7 @@ import {
   type DropPosition,
 } from '@/lib/reorderItems'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import type { ClimateNavigationRequest } from '@/lib/campaignSearch'
 import type { AmbientLayerPresetSettings, Campaign, Climate } from '@/lib/types'
 import { resolveAmbientLayersWithPreset } from '../../../shared/ambientPresets'
 
@@ -26,9 +27,18 @@ function nameFromFile(fileName: string): string {
 interface AmbientLayerListProps {
   campaign: Campaign
   climate: Climate
+  navigationRequest?: ClimateNavigationRequest | null
+  highlightedLayerId?: string
+  highlightedClipId?: string
 }
 
-export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): React.JSX.Element {
+export function AmbientLayerList({
+  campaign,
+  climate,
+  navigationRequest = null,
+  highlightedLayerId,
+  highlightedClipId,
+}: AmbientLayerListProps): React.JSX.Element {
   const createAmbientLayer = useCampaignStore((s) => s.createAmbientLayer)
   const updateAmbientLayer = useCampaignStore((s) => s.updateAmbientLayer)
   const reorderAmbientLayers = useCampaignStore((s) => s.reorderAmbientLayers)
@@ -230,6 +240,15 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
                 climateId={climate.id}
                 climateColor={climate.color}
                 copyTargets={copyTargets}
+                expandRequestId={
+                  navigationRequest?.layerId === layer.id && navigationRequest.clipId
+                    ? navigationRequest.requestId
+                    : 0
+                }
+                isSearchHighlighted={highlightedLayerId === layer.id}
+                highlightedClipId={
+                  navigationRequest?.layerId === layer.id ? highlightedClipId : undefined
+                }
                 onUpdateLayerSettings={(updates) => handleUpdateLayerSettings(layer.id, updates)}
                 gripRef={(element) => {
                   if (element) gripRefs.current.set(layer.id, element)

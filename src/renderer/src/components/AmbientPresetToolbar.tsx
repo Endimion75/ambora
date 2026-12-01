@@ -38,11 +38,13 @@ interface PresetOption {
 interface AmbientPresetToolbarProps {
   campaignId: string
   climate: Climate
+  highlighted?: boolean
 }
 
 export function AmbientPresetToolbar({
   campaignId,
   climate,
+  highlighted = false,
 }: AmbientPresetToolbarProps): React.JSX.Element {
   const presets = useMemo(() => climate.ambientPresets ?? [], [climate.ambientPresets])
   const session = useAmbientPresetStore((s) => s.sessions[climate.id])
@@ -278,8 +280,13 @@ export function AmbientPresetToolbar({
             : `Save as "${nameValidation.name}"`
 
   return (
-    <div className="mb-3">
-      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border-subtle bg-surface-1 px-3 py-2">
+    <div className="mb-3" data-ambient-preset-toolbar>
+      <div
+        className={cn(
+          'flex flex-wrap items-center gap-2 rounded-md border border-border-subtle bg-surface-1 px-3 py-2 transition-shadow',
+          highlighted && 'ring-1 ring-accent',
+        )}
+      >
         <span className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
           Preset
         </span>

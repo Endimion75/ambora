@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/media-management` (branched from `3190218` after Task 008-B / 008-B-R1 manual acceptance)
+- **Active Branch**: `dev/usability-polish` (branched from `5eb3e92` after Task 008-C / 008-C-R1 manual acceptance)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -884,6 +884,37 @@ Remaining limitations:
   - `npm run build`: **Pass** (`out/main/index.js` `304.07 kB` unchanged, `out/preload/index.js` `5.94 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
 - **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
   - Verify renaming and restoring a campaign audio folder within one session clears missing-audio indicators on both campaign switch and manual **Refresh media availability** across desktop cards/lists and connected browser remote without interrupting live playback.
+
+### Task 008-C & 008-C-R1 — Runtime Acceptance (2026-12-01)
+
+- All twelve manual acceptance categories and 514 automated tests passed at checkpoint `5eb3e92`.
+
+### Task 008-D — Final Usability Improvements (F10, F14, F15) (2026-12-01)
+
+- **Scope & attribution (`dev/usability-polish`, from `5eb3e92`)**:
+  - Implemented backlog items `F10` (Search active campaign), `F14` (Confirm reset saved positions), and `F15` (Audio checking progress), selectively adapted from community contributions by **Elettrico** (`elettrico/feature/general-controls-and-mixer`, commit `d957bda`, and `elettrico/feature/climate-card-controls`).
+  - Zero new npm dependencies, zero main-process or preload IPC expansion, zero filesystem indexing, zero remote search, no blocking campaign loading overlays, and development profile isolation preserved.
+- **Key changes**:
+  - **F10 — Search active campaign (`src/renderer/src/lib/campaignSearch.ts`, `src/renderer/src/lib/soundboardShortcuts.ts`, `src/renderer/src/components/CampaignSearch.tsx`, `src/renderer/src/App.tsx`, `src/renderer/src/components/Sidebar.tsx`, `src/renderer/src/components/CampaignView.tsx`, `src/renderer/src/components/ClimateGrid.tsx`, `src/renderer/src/components/ClimateDetail.tsx`, `src/renderer/src/components/TrackList.tsx`, `src/renderer/src/components/TrackListItem.tsx`, `src/renderer/src/components/AmbientLayerList.tsx`, `src/renderer/src/components/AmbientLayerRow.tsx`, `src/renderer/src/components/AmbientPresetToolbar.tsx`, `src/renderer/src/components/Soundboard.tsx`)**:
+    - Added a compact collapsible `Search campaign` section in the sidebar (accessible across both `Campaigns` and `Live` sidebar modes) scoped strictly to the active campaign.
+    - Indexes climate names, music track titles, ambient layer names, ambient clip titles, named ambience presets, soundboard sound names, and local filenames/paths (plus YouTube track URLs/IDs) with case-insensitive multi-term AND matching, minimum 3-character query threshold, category grouping, bounded scrollable results (`MAX_SEARCH_RESULTS = 40` with truncation notice), and disambiguating context (`climate · layer · parent/file`, full path tooltip) for identically named assets.
+    - Wired global `Ctrl+F` (`Cmd+F` on macOS) to open and focus search, keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`), two-step `Escape` (clear query first, then close/blur), ARIA combobox/listbox semantics, and `shouldSuppressSoundboardShortcut()` protection preventing accidental soundboard hotkeys while typing, navigating search results, or interacting with modal dialogs.
+    - Selecting a result navigates cleanly to the corresponding climate and `Music` or `Ambient` tab (scrolling/highlighting target tracks, layers, expanded clips, or the preset toolbar) or reveals/scrolls to the matching soundboard item without starting audio, changing the active playback climate, modifying configuration, or applying presets automatically.
+  - **F14 — Confirm reset saved positions (`src/renderer/src/lib/resetPositionsDialog.ts`, `src/renderer/src/components/ResetPositionsDialog.tsx`, `src/renderer/src/components/Sidebar.tsx`)**:
+    - Added an `AlertDialog` confirmation step to the existing **Reset saved positions** button explaining that saved playback positions and play-once history will be reset without interrupting currently playing audio.
+    - Canceling has zero effect; confirming invokes the existing `audioEngine.resetClimatePositions()` unchanged.
+  - **F15 — Audio checking progress (`src/renderer/src/store/diagnosticsStore.ts`, `src/renderer/src/lib/mediaAvailability.ts`, `src/renderer/src/store/campaignStore.ts`, `src/renderer/src/App.tsx`, `src/renderer/src/components/Sidebar.tsx`, `src/renderer/src/components/ClimateGrid.tsx`, `src/renderer/src/components/ClimateDetail.tsx`, `src/renderer/src/components/Soundboard.tsx`)**:
+    - Consolidated campaign availability probing into `mediaAvailability.ts` (`checkCampaignMediaOnActivate`, `probeUnprobedCampaignMedia`, `revalidateUnavailableCampaignMedia`, `refreshCampaignMediaAvailability`) and removed the three competing mount probe loops from `ClimateGrid`, `ClimateDetail`, and `Soundboard`, eliminating redundant probes and competing scans while preserving all Task 008-C-R1 recovery behaviour and on-demand soundboard retry probes.
+    - Added per-campaign `probeProgressByCampaign` state in `diagnosticsStore.ts` tracking actual deduplicated `completed` / `total` file counts across initial probing, automatic unavailable revalidation, and manual **Refresh media availability** without fabricating progress or triggering unnecessary remote synchronization messages (`useRemoteSync` subscribes only to `unplayable` changes).
+    - Added an unobtrusive bottom progress bar (`role="progressbar"`, accessible labels and counts) inside each sidebar campaign row without introducing any blocking campaign loading overlay, clearing reliably on completion, failure, `AbortSignal` cancellation, campaign deletion, or supersession without clobbering newer or other-campaign checks.
+- **Automated verification (Task 008-D)**:
+  - Added `tests/unit/campaignSearch.test.ts` (6 tests), `tests/unit/resetPositionsConfirmation.test.ts` (2 tests), and expanded `tests/unit/diagnosticsStore.test.ts` (+1 test) and `tests/unit/mediaAvailability.test.ts` (+2 tests).
+  - `npm run test`: **55 files, 525 passed** (+11 new tests over `5eb3e92`'s 514).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 23 touched/new TS/TSX files: **0 errors, 0 warnings**.
+  - `npm run build`: **Pass** (`out/main/index.js` `304.07 kB` unchanged, `out/preload/index.js` `5.94 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
+  - Verify `Ctrl+F` search opening/focus/Escape, soundboard shortcut protection while typing/navigating search, multi-term matching across all categories including named ambience presets and paths, non-disruptive navigation to Music/Ambient tabs and hidden/compact/expanded Soundboard without altering playback or presets, Reset saved positions confirmation Cancel vs Confirm during active playback, and live campaign-row audio checking progress across initial probing, restored-folder revalidation on campaign switch, and manual Refresh media availability in `ambora-dev`.
 
 ## Development Lesson 001 - Validate Before Implementing
 

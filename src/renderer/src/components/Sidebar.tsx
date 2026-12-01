@@ -39,6 +39,11 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useCampaignStore } from '@/store/campaignStore'
+import {
+  calculateProbeProgressPercent,
+  useDiagnosticsStore,
+  type ProbeProgress,
+} from '@/store/diagnosticsStore'
 import { useInlineEdit } from '@/hooks/useInlineEdit'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -54,10 +59,13 @@ import { UpdateNotice } from './UpdateNotice'
 import { SidebarSection } from './SidebarSection'
 import { AudioMixer } from './AudioMixer'
 import { ActiveSounds } from './ActiveSounds'
+import { CampaignSearch } from './CampaignSearch'
 import { CollectMediaDialog } from './CollectMediaDialog'
 import { ExportCampaignDialog } from './ExportCampaignDialog'
 import { RelocateMediaDialog } from './RelocateMediaDialog'
+import { ResetPositionsDialog } from './ResetPositionsDialog'
 import { useAudioEngine } from '@/hooks/useAudioEngine'
+import type { CampaignSearchResult } from '@/lib/campaignSearch'
 import {
   refreshCampaignMediaAvailability,
   type MediaAvailabilityRefreshResult,
@@ -92,6 +100,16 @@ function notifyMediaRefreshResult(result: MediaAvailabilityRefreshResult): void 
   )
 }
 
+function probeProgressLabel(progress: ProbeProgress): string {
+  const action =
+    progress.mode === 'refresh'
+      ? 'Refreshing audio files'
+      : progress.mode === 'revalidate'
+        ? 'Revalidating unavailable audio'
+        : 'Checking audio files'
+  return `${action}: ${String(progress.completed)} of ${String(progress.total)}`
+}
+
 function CampaignItem({
   campaign,
   isActive,
@@ -103,6 +121,7 @@ function CampaignItem({
 }): React.JSX.Element {
   const { id, name } = campaign
   const { updateCampaign, deleteCampaign } = useCampaignStore()
+  const probeProgress = useDiagnosticsStore((state) => state.probeProgressByCampaign[id])
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [relocateOpen, setRelocateOpen] = useState(false)
@@ -140,13 +159,17 @@ function CampaignItem({
     }
   }
 
+  const probeLabel = probeProgress ? probeProgressLabel(probeProgress) : undefined
+  const probePercent = probeProgress ? calculateProbeProgressPercent(probeProgress) : 0
+
   return (
     <>
       <div
         className={cn(
-          'group flex items-center gap-1 overflow-hidden rounded-md px-3 py-2 text-[14px] transition-colors',
+          'group relative flex items-center gap-1 overflow-hidden rounded-md px-3 py-2 text-[14px] transition-colors',
           isActive ? 'bg-accent-muted text-text-primary' : 'text-text-secondary hover:bg-surface-3',
         )}
+        title={probeLabel}
       >
         {renameIsEditing ? (
           <Input
@@ -188,6 +211,23 @@ function CampaignItem({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {/* Unobtrusive campaign-row audio checking progress indicator, adapted
+            from Elettrico's feature/climate-card-controls contribution. */}
+        {probeProgress && probeProgress.total > 0 && (
+          <div
+            role="progressbar"
+            aria-label={probeLabel}
+            aria-valuemin={0}
+            aria-valuemax={probeProgress.total}
+            aria-valuenow={probeProgress.completed}
+            className="pointer-events-none absolute right-3 bottom-0.5 left-3 h-1 overflow-hidden rounded-full bg-surface-3"
+          >
+            <div
+              className="h-full rounded-full bg-accent transition-[width] duration-150 motion-reduce:transition-none"
+              style={{ width: `${String(probePercent)}%` }}
+            />
+          </div>
+        )}
       </div>
 
       <ExportCampaignDialog campaign={campaign} open={exportOpen} onOpenChange={setExportOpen} />
@@ -224,11 +264,31 @@ function formatBytes(bytes: number): string {
   return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`
 }
 
-export function Sidebar(): React.JSX.Element {
-  const { campaigns, activeCampaignId, setActiveCampaign, createCampaign, importCampaign } =
-    useCampaignStore()
+interface SidebarProps {
+  searchOpen: boolean
+  onSearchOpenChange: (open: boolean) => void
+  searchFocusRequestId: number
+  onSelectSearchResult: (result: CampaignSearchResult) => void
+}
+
+export function Sidebar({
+  searchOpen,
+  onSearchOpenChange,
+  searchFocusRequestId,
+  onSelectSearchResult,
+}: SidebarProps): React.JSX.Element {
+  const {
+    campaigns,
+    activeCampaignId,
+    setActiveCampaign,
+    createCampaign,
+    importCampaign,
+    getActiveCampaign,
+  } = useCampaignStore()
+  const activeCampaign = getActiveCampaign()
   const audioEngine = useAudioEngine()
   const [newDialogOpen, setNewDialogOpen] = useState(false)
+  const [resetPositionsOpen, setResetPositionsOpen] = useState(false)
   const [mode, setMode] = useState<'campaigns' | 'live'>(() =>
     localStorage.getItem('ambora:sidebar-mode') === 'live' ? 'live' : 'campaigns',
   )
@@ -459,6 +519,14 @@ export function Sidebar(): React.JSX.Element {
         </button>
       </div>
 
+      <CampaignSearch
+        campaign={activeCampaign}
+        open={searchOpen}
+        onOpenChange={onSearchOpenChange}
+        focusRequestId={searchFocusRequestId}
+        onSelectResult={onSelectSearchResult}
+      />
+
       <div
         role="tabpanel"
         className={cn('min-h-0 flex-1 flex-col', mode === 'campaigns' ? 'flex' : 'hidden')}
@@ -518,8 +586,8 @@ export function Sidebar(): React.JSX.Element {
             <Button
               variant="ghost"
               className="w-full justify-start gap-2 text-text-secondary"
-              onClick={handleResetPositions}
-              title="Start climates from their first track"
+              onClick={() => setResetPositionsOpen(true)}
+              title="Reset saved playback positions and play-once history"
             >
               <RotateCcw className="size-4" />
               Reset saved positions
@@ -738,6 +806,11 @@ export function Sidebar(): React.JSX.Element {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ResetPositionsDialog
+        open={resetPositionsOpen}
+        onOpenChange={setResetPositionsOpen}
+        onConfirm={handleResetPositions}
+      />
     </aside>
   )
 }

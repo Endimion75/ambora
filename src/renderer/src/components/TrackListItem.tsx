@@ -23,6 +23,7 @@ const EQUALIZER_BAR_DELAYS = ['0ms', '160ms', '320ms']
 
 interface TrackListItemProps {
   track: Track
+  isSearchHighlighted?: boolean
   gripRef: React.Ref<HTMLButtonElement>
   onDelete: (trackId: string) => void
   onToggleEnabled: (trackId: string, enabled: boolean) => void
@@ -42,6 +43,7 @@ interface TrackListItemProps {
 
 export function TrackListItem({
   track,
+  isSearchHighlighted = false,
   gripRef,
   onDelete,
   onToggleEnabled,
@@ -101,6 +103,7 @@ export function TrackListItem({
   return (
     <div
       data-track-row
+      data-track-id={track.id}
       data-track-enabled={enabled ? 'true' : 'false'}
       data-track-playback={effectivePlaybackState}
       onDragOver={onDragOver}
@@ -108,6 +111,7 @@ export function TrackListItem({
       className={cn(
         'group flex h-12 min-w-0 items-center gap-2 rounded-md px-2 transition-colors hover:bg-surface-2',
         isDragging && 'opacity-40',
+        isSearchHighlighted && 'bg-accent-muted/40 ring-1 ring-accent',
       )}
       style={{
         animation: isRemoving

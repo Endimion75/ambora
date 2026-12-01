@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   FolderOpen,
@@ -22,17 +22,21 @@ import { WheelSlider } from '@/components/WheelSlider'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ACCEPTED_AUDIO_EXTENSIONS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
 import { isInternalReorderDrag } from '@/lib/reorderItems'
-import { shouldClearDiagnosticOnProbeSuccess } from '@/lib/mediaAvailability'
 import { revealAudioInFolder } from '@/lib/showAudioInFolder'
 import { validateLocalAudioFile, validateLocalAudioFilePath } from '@/lib/validateLocalAudio'
 import { resolveSoundboardPadVisual, soundboardIconFor } from '@/lib/soundboardPad'
-import { activeShortcutAssignment } from '@/lib/soundboardShortcuts'
+import {
+  activeShortcutAssignment,
+  shouldSuppressSoundboardShortcut,
+} from '@/lib/soundboardShortcuts'
+import type { SoundboardNavigationRequest } from '@/lib/campaignSearch'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import type { Campaign, SoundboardPlaybackMode, SoundboardSound } from '@/lib/types'
 
 interface SoundboardProps {
   campaign: Campaign
+  navigationRequest?: SoundboardNavigationRequest | null
 }
 
 type PanelMode = 'expanded' | 'compact' | 'hidden'
@@ -43,14 +47,6 @@ function fileName(path: string): string {
 
 function isLetter(key: string): boolean {
   return /^\p{L}$/u.test(key)
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  const isTextInput =
-    target instanceof HTMLInputElement &&
-    !['checkbox', 'radio', 'range', 'button', 'submit', 'reset'].includes(target.type)
-  return target.isContentEditable || isTextInput || target instanceof HTMLTextAreaElement
 }
 
 function RelinkSoundWarning({
@@ -83,7 +79,10 @@ function RelinkSoundWarning({
   )
 }
 
-export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
+export function Soundboard({
+  campaign,
+  navigationRequest = null,
+}: SoundboardProps): React.JSX.Element {
   const {
     addSoundboardSound,
     updateSoundboardSound,
@@ -94,10 +93,34 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
     () => [...(campaign.soundboard ?? [])].sort((a, b) => a.order - b.order),
     [campaign.soundboard],
   )
-  const [panelMode, setPanelMode] = useState<PanelMode>(() => {
+  const navRequestId = navigationRequest?.requestId ?? 0
+  const [panelModeState, setPanelModeState] = useState<{
+    navRequestId: number
+    mode: PanelMode
+  }>(() => {
     const saved = localStorage.getItem('ambora:soundboard-mode')
-    return saved === 'compact' || saved === 'hidden' ? saved : 'expanded'
+    return {
+      navRequestId: 0,
+      mode: saved === 'compact' || saved === 'hidden' ? saved : 'expanded',
+    }
   })
+  const panelMode: PanelMode =
+    panelModeState.navRequestId === navRequestId
+      ? panelModeState.mode
+      : panelModeState.mode === 'hidden'
+        ? 'expanded'
+        : panelModeState.mode
+  function setPanelMode(next: PanelMode): void {
+    setPanelModeState({ navRequestId, mode: next })
+  }
+
+  const [clearedHighlightRequestId, setClearedHighlightRequestId] = useState(0)
+  const highlightedSoundId =
+    navigationRequest && navigationRequest.requestId !== clearedHighlightRequestId
+      ? navigationRequest.soundId
+      : undefined
+  const sectionRef = useRef<HTMLElement>(null)
+
   const [assigningId, setAssigningId] = useState<string | null>(null)
   const [activityById, setActivityById] = useState<Record<string, SoundboardActivity>>({})
   const [isDragOver, setIsDragOver] = useState(false)
@@ -111,6 +134,24 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
   useEffect(() => {
     localStorage.setItem('ambora:soundboard-mode', panelMode)
   }, [panelMode])
+
+  useEffect(() => {
+    if (!navigationRequest) return
+    const reqId = navigationRequest.requestId
+    const soundId = navigationRequest.soundId
+    const frame = requestAnimationFrame(() => {
+      sectionRef.current
+        ?.querySelector(`[data-soundboard-id="${CSS.escape(soundId)}"]`)
+        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+    const timer = window.setTimeout(() => {
+      setClearedHighlightRequestId(reqId)
+    }, 1800)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+    }
+  }, [navigationRequest])
 
   const play = useCallback(async (sound: SoundboardSound, fullVolume = false): Promise<void> => {
     try {
@@ -145,44 +186,9 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
   }, [campaign.id])
 
   useEffect(() => {
-    const toProbe = sounds.filter((sound) => !useDiagnosticsStore.getState().hasProbed(sound.id))
-    if (toProbe.length === 0) return
-
-    let cancelled = false
-    void (async () => {
-      for (const sound of toProbe) {
-        if (cancelled) return
-        const diagnostics = useDiagnosticsStore.getState()
-        if (diagnostics.hasProbed(sound.id)) continue
-        const { ok, reason } = await probeSoundboardTrack(sound.localFilePath)
-        if (cancelled) return
-        diagnostics.markProbed(sound.id)
-        if (!ok) {
-          diagnostics.setUnplayable(sound.id, {
-            source: 'probe',
-            reason: reason ?? 'Audio file could not be read — locate it to play',
-          })
-          continue
-        }
-        // Re-read rather than reusing the snapshot taken before the await: a
-        // pad pressed mid-probe can record a 'playback' diagnostic in the
-        // meantime, and clearing on the stale value would discard it.
-        const current = useDiagnosticsStore.getState().unplayable[sound.id]
-        if (shouldClearDiagnosticOnProbeSuccess(current)) {
-          diagnostics.clearUnplayable(sound.id)
-        }
-      }
-    })()
-
-    return () => {
-      cancelled = true
-    }
-  }, [sounds])
-
-  useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
       if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return
-      if (isEditableTarget(event.target)) return
+      if (shouldSuppressSoundboardShortcut(event.target)) return
 
       if (activeAssigningId) {
         event.preventDefault()
@@ -319,6 +325,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
 
   return (
     <section
+      ref={sectionRef}
       className="shrink-0 border-t border-border bg-surface-1"
       onDragEnter={(event) => {
         if (isInternalReorderDrag(event.dataTransfer.types)) return
@@ -448,7 +455,8 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                   {sounds.map((sound) => (
                     <div
                       key={sound.id}
-                      className={`group grid min-h-14 grid-cols-[48px_minmax(80px,1fr)_32px_92px_minmax(80px,140px)_132px_32px_24px_24px] items-center gap-2 px-3 ${unplayable[sound.id] ? 'bg-warning/5' : 'bg-surface-1'}`}
+                      data-soundboard-id={sound.id}
+                      className={`group grid min-h-14 grid-cols-[48px_minmax(80px,1fr)_32px_92px_minmax(80px,140px)_132px_32px_24px_24px] items-center gap-2 px-3 ${unplayable[sound.id] ? 'bg-warning/5' : 'bg-surface-1'} ${highlightedSoundId === sound.id ? 'bg-accent-muted/40 ring-1 ring-inset ring-accent' : ''}`}
                     >
                       <SoundKey
                         letter={
@@ -696,7 +704,11 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                   {sounds.map((sound) => {
                     const visual = resolveSoundboardPadVisual(sound)
                     return (
-                      <div key={sound.id} className="flex min-w-0 flex-col items-center gap-1.5">
+                      <div
+                        key={sound.id}
+                        data-soundboard-id={sound.id}
+                        className={`flex min-w-0 flex-col items-center gap-1.5 rounded-md p-1 transition-shadow ${highlightedSoundId === sound.id ? 'bg-accent-muted/40 ring-1 ring-accent' : ''}`}
+                      >
                         <div className="relative">
                           <Tooltip>
                             <TooltipTrigger asChild>

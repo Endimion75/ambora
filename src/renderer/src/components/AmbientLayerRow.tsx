@@ -84,6 +84,9 @@ interface AmbientLayerRowProps {
   climateColor: string
   /** Other climates in this campaign, for the "Copy to…" action. */
   copyTargets: { id: string; name: string }[]
+  expandRequestId?: number
+  isSearchHighlighted?: boolean
+  highlightedClipId?: string
   /**
    * Routes non-structural playback parameter edits either to Default
    * (`campaignStore`) or to the selected named preset's working draft.
@@ -106,6 +109,9 @@ export function AmbientLayerRow({
   climateId,
   climateColor,
   copyTargets,
+  expandRequestId = 0,
+  isSearchHighlighted = false,
+  highlightedClipId,
   onUpdateLayerSettings,
   gripRef,
   isDragging,
@@ -131,7 +137,18 @@ export function AmbientLayerRow({
   const runtime = useAudioStore((s) => s.ambientRuntime[layer.id])
   const unplayable = useDiagnosticsStore((s) => s.unplayable)
 
-  const [expanded, setExpanded] = useState(false)
+  const [expandedState, setExpandedState] = useState<{
+    requestId: number
+    expanded: boolean
+  }>({
+    requestId: expandRequestId,
+    expanded: expandRequestId > 0,
+  })
+  const expanded =
+    expandedState.requestId === expandRequestId ? expandedState.expanded : expandRequestId > 0
+  function setExpanded(next: boolean): void {
+    setExpandedState({ requestId: expandRequestId, expanded: next })
+  }
   const [isDragOver, setIsDragOver] = useState(false)
   const [draggedClipId, setDraggedClipId] = useState<string | null>(null)
   const [clipDropTarget, setClipDropTarget] = useState<{
@@ -347,11 +364,13 @@ export function AmbientLayerRow({
   return (
     <div
       data-ambient-layer-row
+      data-ambient-layer-id={layer.id}
       onDragOver={onDragOver}
       onDrop={onDrop}
       className={cn(
         'rounded-md border border-border-subtle bg-surface-1',
         isDragging && 'opacity-40',
+        isSearchHighlighted && 'ring-1 ring-accent',
       )}
       style={{
         boxShadow:
@@ -710,6 +729,7 @@ export function AmbientLayerRow({
                       <div
                         key={clip.id}
                         data-ambient-clip-row
+                        data-ambient-clip-id={clip.id}
                         onDragOver={(event) => {
                           if (
                             !draggedClipId ||
@@ -742,6 +762,7 @@ export function AmbientLayerRow({
                         className={cn(
                           'group flex h-8 min-w-0 items-center gap-2 rounded px-2 hover:bg-surface-2',
                           isClipDragging && 'opacity-40',
+                          highlightedClipId === clip.id && 'bg-accent-muted/40 ring-1 ring-accent',
                         )}
                         style={{
                           boxShadow:

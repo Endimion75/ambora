@@ -15,14 +15,23 @@ import { Input } from '@/components/ui/input'
 import { ClimateGrid } from '@/components/ClimateGrid'
 import { useInlineEdit } from '@/hooks/useInlineEdit'
 import { useCampaignStore } from '@/store/campaignStore'
+import type { ClimateNavigationRequest } from '@/lib/campaignSearch'
 import type { Campaign } from '@/lib/types'
 import { toast } from 'sonner'
 
 interface CampaignViewProps {
   campaign: Campaign
+  selectedClimateId: string | null
+  onSelectClimate: (climateId: string | null) => void
+  climateNavigation: ClimateNavigationRequest | null
 }
 
-export function CampaignView({ campaign }: CampaignViewProps): React.JSX.Element {
+export function CampaignView({
+  campaign,
+  selectedClimateId,
+  onSelectClimate,
+  climateNavigation,
+}: CampaignViewProps): React.JSX.Element {
   const { updateCampaign, deleteCampaign } = useCampaignStore()
 
   const {
@@ -139,7 +148,12 @@ export function CampaignView({ campaign }: CampaignViewProps): React.JSX.Element
         </p>
       </div>
 
-      <ClimateGrid campaign={campaign} />
+      <ClimateGrid
+        campaign={campaign}
+        selectedClimateId={selectedClimateId}
+        onSelectClimate={onSelectClimate}
+        climateNavigation={climateNavigation}
+      />
     </div>
   )
 }

@@ -1,7 +1,11 @@
 import { AudioEngine } from '@/audio/AudioEngine'
 import { probeLocalTrack, userFacingAudioFailure, type ProbeResult } from '@/audio/probeTrack'
 import { useCampaignStore } from '@/store/campaignStore'
-import { useDiagnosticsStore, type TrackDiagnostic } from '@/store/diagnosticsStore'
+import {
+  useDiagnosticsStore,
+  type ProbeProgressMode,
+  type TrackDiagnostic,
+} from '@/store/diagnosticsStore'
 import type { Campaign } from '@/lib/types'
 
 export type CampaignLocalAudioKind = 'music' | 'ambient' | 'soundboard'
@@ -20,11 +24,13 @@ export interface MediaAvailabilityRefreshResult {
   unavailable: number
   busy?: boolean
   superseded?: boolean
+  cancelled?: boolean
 }
 
 export interface RefreshMediaDeps {
   probeTrack?: (filePath: string) => Promise<ProbeResult>
   clearFailedTrackIds?: (trackIds: Iterable<string>) => void
+  signal?: AbortSignal
 }
 
 /**
@@ -133,6 +139,8 @@ function formatProbeFailureReason(
   return reason ?? 'File could not be opened'
 }
 
+type AvailabilityPassMode = 'all' | 'unavailable-only' | 'unprobed-only' | 'activate'
+
 const campaignRefreshSeq = new Map<string, number>()
 const activeManualRefreshes = new Set<string>()
 
@@ -146,9 +154,18 @@ export function isCampaignMediaRefreshing(campaignId: string): boolean {
   return activeManualRefreshes.has(campaignId)
 }
 
+/**
+ * Supersede any in-flight availability pass for `campaignId` and clear its
+ * progress indicator immediately (e.g. when a campaign is deleted).
+ */
+export function cancelCampaignMediaChecks(campaignId: string): void {
+  campaignRefreshSeq.set(campaignId, (campaignRefreshSeq.get(campaignId) ?? 0) + 1)
+  useDiagnosticsStore.getState().clearProbeProgress(campaignId)
+}
+
 async function runCampaignAvailabilityPass(
   campaignId: string,
-  mode: 'all' | 'unavailable-only',
+  mode: AvailabilityPassMode,
   deps: RefreshMediaDeps = {},
 ): Promise<MediaAvailabilityRefreshResult> {
   if (activeManualRefreshes.has(campaignId)) {
@@ -162,25 +179,70 @@ async function runCampaignAvailabilityPass(
     }
   }
 
+  if (deps.signal?.aborted) {
+    return {
+      campaignId,
+      checked: 0,
+      available: 0,
+      recovered: 0,
+      unavailable: 0,
+      cancelled: true,
+    }
+  }
+
   const campaign = useCampaignStore.getState().campaigns.find((item) => item.id === campaignId)
   if (!campaign) {
     return { campaignId, checked: 0, available: 0, recovered: 0, unavailable: 0 }
   }
 
   const allRefs = collectCampaignLocalAudioRefs(campaign)
-  const initialDiagnostics = useDiagnosticsStore.getState().unplayable
-  const targetRefs =
-    mode === 'unavailable-only'
-      ? allRefs.filter((ref) => Boolean(initialDiagnostics[ref.id]))
-      : allRefs
+  const initialDiagnostics = useDiagnosticsStore.getState()
+
+  let targetRefs: CampaignLocalAudioRef[]
+  let progressMode: ProbeProgressMode
+
+  if (mode === 'all') {
+    targetRefs = allRefs
+    progressMode = 'refresh'
+  } else if (mode === 'unavailable-only') {
+    targetRefs = allRefs.filter((ref) => Boolean(initialDiagnostics.unplayable[ref.id]))
+    progressMode = 'revalidate'
+  } else if (mode === 'unprobed-only') {
+    targetRefs = allRefs.filter((ref) => !initialDiagnostics.hasProbed(ref.id))
+    progressMode = 'initial'
+  } else {
+    // 'activate': single deduplicated pass covering both initial probing of
+    // unprobed assets and automatic revalidation of previously unavailable assets.
+    let hasUnprobed = false
+    targetRefs = allRefs.filter((ref) => {
+      const unprobed = !initialDiagnostics.hasProbed(ref.id)
+      if (unprobed) hasUnprobed = true
+      return unprobed || Boolean(initialDiagnostics.unplayable[ref.id])
+    })
+    progressMode = hasUnprobed ? 'initial' : 'revalidate'
+  }
 
   if (targetRefs.length === 0) {
+    if (mode === 'all') {
+      cancelCampaignMediaChecks(campaignId)
+    }
     return { campaignId, checked: 0, available: 0, recovered: 0, unavailable: 0 }
   }
 
+  // Group references by exact localFilePath so a file shared across music,
+  // ambient, and soundboard is probed only once per pass.
+  const refsByPath = new Map<string, CampaignLocalAudioRef[]>()
+  for (const ref of targetRefs) {
+    const group = refsByPath.get(ref.localFilePath)
+    if (group) group.push(ref)
+    else refsByPath.set(ref.localFilePath, [ref])
+  }
+
+  const totalFiles = refsByPath.size
   const nextSeq = (campaignRefreshSeq.get(campaignId) ?? 0) + 1
   campaignRefreshSeq.set(campaignId, nextSeq)
   const isCurrentRun = (): boolean => campaignRefreshSeq.get(campaignId) === nextSeq
+  const isCancelled = (): boolean => Boolean(deps.signal?.aborted)
 
   if (mode === 'all') {
     activeManualRefreshes.add(campaignId)
@@ -191,20 +253,26 @@ async function runCampaignAvailabilityPass(
     deps.clearFailedTrackIds ??
     ((trackIds: Iterable<string>) => AudioEngine.getInstance().clearFailedTrackIds(trackIds))
 
-  try {
-    // Group references by exact localFilePath so a file shared across music,
-    // ambient, and soundboard is probed only once per refresh pass.
-    const refsByPath = new Map<string, CampaignLocalAudioRef[]>()
-    for (const ref of targetRefs) {
-      const group = refsByPath.get(ref.localFilePath)
-      if (group) group.push(ref)
-      else refsByPath.set(ref.localFilePath, [ref])
+  const handleAbort = (): void => {
+    if (isCurrentRun()) {
+      useDiagnosticsStore.getState().clearProbeProgress(campaignId)
     }
+  }
+  deps.signal?.addEventListener('abort', handleAbort, { once: true })
 
+  useDiagnosticsStore.getState().setProbeProgress({
+    campaignId,
+    completed: 0,
+    total: totalFiles,
+    mode: progressMode,
+  })
+
+  try {
     let checked = 0
     let available = 0
     let recovered = 0
     let unavailable = 0
+    let completedFiles = 0
     const recoveredMusicTrackIds: string[] = []
 
     for (const [filePath, refs] of refsByPath.entries()) {
@@ -216,6 +284,16 @@ async function runCampaignAvailabilityPass(
           recovered,
           unavailable,
           superseded: true,
+        }
+      }
+      if (isCancelled()) {
+        return {
+          campaignId,
+          checked,
+          available,
+          recovered,
+          unavailable,
+          cancelled: true,
         }
       }
 
@@ -231,11 +309,36 @@ async function runCampaignAvailabilityPass(
           superseded: true,
         }
       }
+      if (isCancelled()) {
+        return {
+          campaignId,
+          checked,
+          available,
+          recovered,
+          unavailable,
+          cancelled: true,
+        }
+      }
+
+      // Abort cleanly if the campaign itself was removed while probing.
+      const campaignStillExists = useCampaignStore
+        .getState()
+        .campaigns.some((item) => item.id === campaignId)
+      if (!campaignStillExists) {
+        return {
+          campaignId,
+          checked,
+          available,
+          recovered,
+          unavailable,
+          cancelled: true,
+        }
+      }
 
       const diagnostics = useDiagnosticsStore.getState()
 
       for (const ref of refs) {
-        // Skip if the campaign/asset was deleted or its path changed while probing.
+        // Skip if the asset was deleted or its path changed while probing.
         const currentPath = findCurrentAssetPath(campaignId, ref.id)
         if (currentPath === null || currentPath !== filePath) {
           continue
@@ -272,9 +375,19 @@ async function runCampaignAvailabilityPass(
           })
         }
       }
+
+      completedFiles += 1
+      if (isCurrentRun() && !isCancelled()) {
+        useDiagnosticsStore.getState().setProbeProgress({
+          campaignId,
+          completed: completedFiles,
+          total: totalFiles,
+          mode: progressMode,
+        })
+      }
     }
 
-    if (recoveredMusicTrackIds.length > 0 && isCurrentRun()) {
+    if (recoveredMusicTrackIds.length > 0 && isCurrentRun() && !isCancelled()) {
       clearFailedTrackIds(recoveredMusicTrackIds)
     }
 
@@ -286,16 +399,43 @@ async function runCampaignAvailabilityPass(
       unavailable,
     }
   } finally {
+    deps.signal?.removeEventListener('abort', handleAbort)
     if (mode === 'all') {
       activeManualRefreshes.delete(campaignId)
+    }
+    if (isCurrentRun()) {
+      useDiagnosticsStore.getState().clearProbeProgress(campaignId)
     }
   }
 }
 
 /**
+ * Probe only local audio assets in `campaignId` that have not yet been probed
+ * during this session (initial probing or newly added/relocated assets).
+ */
+export function probeUnprobedCampaignMedia(
+  campaignId: string,
+  deps?: RefreshMediaDeps,
+): Promise<MediaAvailabilityRefreshResult> {
+  return runCampaignAvailabilityPass(campaignId, 'unprobed-only', deps)
+}
+
+/**
+ * Unified campaign-activation check: probes unprobed local assets and
+ * revalidates previously unavailable local assets in a single deduplicated pass
+ * without re-probing already-healthy assets or creating competing scans.
+ */
+export function checkCampaignMediaOnActivate(
+  campaignId: string,
+  deps?: RefreshMediaDeps,
+): Promise<MediaAvailabilityRefreshResult> {
+  return runCampaignAvailabilityPass(campaignId, 'activate', deps)
+}
+
+/**
  * Revalidate only previously unavailable local audio assets in `campaignId`
- * (called automatically when switching to a campaign so restored folders or
- * drives clear stale missing-audio indicators without re-probing healthy files).
+ * (so restored folders or drives clear stale missing-audio indicators without
+ * re-probing healthy files).
  */
 export function revalidateUnavailableCampaignMedia(
   campaignId: string,
