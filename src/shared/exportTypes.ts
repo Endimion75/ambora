@@ -12,6 +12,7 @@ export interface ExportedTrack {
   youtubeVideoId?: string
   youtubeUrl?: string
   duration?: number
+  enabled?: boolean
   order: number
 }
 

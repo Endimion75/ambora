@@ -64,6 +64,7 @@ function exportTrack(track: Track): ExportedTrack {
   if (track.youtubeVideoId) exported.youtubeVideoId = track.youtubeVideoId
   if (track.youtubeUrl) exported.youtubeUrl = track.youtubeUrl
   if (track.duration !== undefined) exported.duration = track.duration
+  if (track.enabled !== undefined) exported.enabled = track.enabled
   return exported
 }
 
@@ -382,6 +383,7 @@ export function deserializeCampaignFromImport(
           }
           const duration = optionalFiniteNumber(t.duration)
           if (duration !== undefined) track.duration = duration
+          if (typeof t.enabled === 'boolean') track.enabled = t.enabled
 
           if (track.source === 'local') localTrackCount++
 

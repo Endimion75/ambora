@@ -35,6 +35,7 @@ import {
   hasUnsavedPresetChanges,
   resolveAmbientLayersWithPreset,
 } from '../../../shared/ambientPresets'
+import { isTrackEnabled } from '../../../shared/track'
 
 interface ClimateCardProps {
   campaignId: string
@@ -120,8 +121,9 @@ export function ClimateCard({
     ...resolveAmbientLayersWithPreset(climate, selectedPresetId, presetSession?.draftLayers),
   ].sort((a, b) => a.order - b.order)
   const issues = climateAudioIssues(climate, unplayable)
-  // A climate can be ambience only — wind and birds with no score.
-  const canPlay = climate.tracks.length > 0 || ambientLayerCount > 0
+  const enabledTrackCount = climate.tracks.filter(isTrackEnabled).length
+  // A climate can be ambience only — wind and birds with no score (or all music disabled).
+  const canPlay = isActive || enabledTrackCount > 0 || ambientLayerCount > 0
 
   function handleAmbientToggle(layerId: string, enabled: boolean): void {
     if (isLive) {

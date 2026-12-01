@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/ambience-presets` (branched from Task 004 commit `62d2821`)
+- **Active Branch**: `dev/music-track-toggles` (branched from Task 005)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -611,6 +611,33 @@ Remaining limitations:
   - ESLint on all 22 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 21 files; 40 pre-existing Windows CRLF warnings in `useAmbientSync.ts`).
   - `npm run build`: **Pass** (`out/main/index.js` `163.73 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
   - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (Electron not launched during task).
+
+### Task 005-B — Music Track Toggles (2026-12-01)
+
+- **Scope (`dev/music-track-toggles`)**:
+  - Added persistent per-track enable/disable toggles for music tracks within a climate, reusing the existing ambient-layer circular switch pattern, Zustand store persistence, and `AudioEngine` playback/crossfade mechanisms.
+  - Kept strictly scoped: did **not** extend ambience presets to include music settings (recorded as deferred backlog item `F19`), introduced no new playback modes, remote interfaces, or dependencies, and preserved all Task 001–005 safeguards (`out/preload/index.js` unchanged at `3.61 kB`).
+- **Data model, persistence, validation & compatibility**:
+  - Added optional `Track.enabled?: boolean` (`src/shared/types.ts`) and shared `isTrackEnabled()` helper (`src/shared/track.ts`) treating omitted/`undefined` as enabled (`true`) for backward compatibility with existing campaigns and exports.
+  - Added `campaignStore.setTrackEnabled()` (`src/renderer/src/store/campaignStore.ts`) persisting enabled state with the climate via `saveCampaigns()`. Preserved `enabled` states in `duplicateClimate()`.
+  - Added optional `ExportedTrack.enabled?: boolean` (`src/shared/exportTypes.ts`), preserved `enabled` in `.ambora` export/import (`src/renderer/src/lib/campaignExport.ts`) while treating legacy tracks without `enabled` as enabled, and validated optional boolean `enabled` in `src/shared/campaignValidation.ts` and `src/main/campaignImportExport.ts`.
+- **Playback engine & remote alignment**:
+  - Extended `src/renderer/src/audio/trackSelection.ts` (`eligibleIndices`, `nextSequentialIndex`, `previousSequentialIndex`, `ShuffleBag`) to strictly exclude disabled tracks even when all enabled tracks fail, returning `[]`/`-1` when no tracks are enabled.
+  - Updated `src/renderer/src/audio/AudioEngine.ts` to exclude disabled tracks from climate activation, snapshots, position-reset restarts, sequential/shuffle selection, `nextTrack()`, manual `skipToTrack()`/`activateClimate(..., trackId)`, and `resume()`, and guarded superseded async loads inside `loadAndPlayOnChannel()`.
+  - When disabling the currently playing track (local or YouTube) via `syncClimate()`, transitions to the next eligible track using existing `advanceToTrack()` / crossfade / `YouTubeAGC` mechanisms without restarting ambient layers.
+  - When all music tracks are disabled, stops only music (`stopMusicOnly()`), leaving ambient layers and soundboard completely unaffected; when tracks are re-enabled while the climate remains active and playing, resumes music cleanly (`startMusicOnActiveClimate()`) without restarting the climate or ambient stack.
+  - Filtered `RemoteClimate.tracks` in `src/shared/remoteDto.ts` through `isTrackEnabled()` so existing remote playback commands (`activate-climate`, `play-pause`, `skip-track`) and remote UI state (`Skip` disabled / `"Ambience only"`) automatically respect disabled tracks without adding new remote interfaces.
+- **UI**:
+  - Added the ambient-layer-style circular `role="switch"` toggle button to each row in `TrackListItem.tsx` (wired via `TrackList.tsx` and `ClimateDetail.tsx`), visually muted disabled rows, disabled the per-track manual Play button on disabled tracks, showed enabled/total track counts when tracks are disabled in `ClimateDetail.tsx`, and updated `NowPlayingBar.tsx` and `ClimateCard.tsx` to derive music availability from enabled tracks.
+- **Automated verification (Task 005-B)**:
+  - Added `tests/unit/musicTrackToggles.test.ts` (14 tests covering eligibility, sequential/previous/shuffle selection, manual playback blocking, local & YouTube active-track disabling, all-tracks-disabled music-only stop, re-enabling without climate restart, paused re-enable + resume, snapshots & position reset, store persistence, climate duplication, `.ambora` export/import, validation, backward compatibility, and remote DTO projection).
+  - `npm run test`: **45 files, 427 passed** (+14 new tests over Task 005's 413).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 16 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 14 files; pre-existing Windows CRLF warnings only on `TrackList.tsx` and `remoteDto.ts`).
+  - `npm run build`: **Pass** (`out/main/index.js` `164.02 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - **Manual acceptance & UI polish (2026-12-01)**:
+    - Owner confirmed all **8 Task 005-B manual acceptance checks** passed in the isolated `ambora-dev` profile.
+    - Follow-up UI enhancement: added a compact active music track indicator in the climate Music tab (`trackPlaybackState.ts`, `TrackList.tsx`, `TrackListItem.tsx`, `ClimateDetail.tsx`) derived directly from existing `useAudioStore` playback state (`activeClimateId`, `activeTrackId`, `isPlaying`). Subtly highlights the active row with the climate accent colour, replaces the Play icon with a 3-bar `ambient-pulse` equalizer while playing and a distinguishable Pause icon while paused, preserves disabled-track appearance, never highlights inactive climates, and clears when no track is active. Verified with Vitest (**45 files, 429 passed**) and `npm run typecheck` (0 errors).
 
 ## Development Lesson 001 - Validate Before Implementing
 

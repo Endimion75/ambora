@@ -1,17 +1,23 @@
 import { useState } from 'react'
-import { GripVertical, Youtube, Music, Trash2, Play, AlertTriangle } from 'lucide-react'
+import { GripVertical, Youtube, Music, Trash2, Play, Pause, AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { formatDuration } from '@/lib/utils'
+import { cn, formatDuration } from '@/lib/utils'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import type { DropPosition } from '@/lib/reorderItems'
+import type { TrackPlaybackState } from '@/lib/trackPlaybackState'
 import type { Track } from '@/lib/types'
+import { isTrackEnabled } from '../../../shared/track'
+
+const EQUALIZER_BAR_DELAYS = ['0ms', '160ms', '320ms']
 
 interface TrackListItemProps {
   track: Track
   gripRef: React.Ref<HTMLButtonElement>
   onDelete: (trackId: string) => void
+  onToggleEnabled: (trackId: string, enabled: boolean) => void
   climateColor?: string
+  playbackState?: TrackPlaybackState
   onPlay?: (trackId: string) => void
   isDragging: boolean
   dropPosition: DropPosition | null
@@ -27,7 +33,9 @@ export function TrackListItem({
   track,
   gripRef,
   onDelete,
+  onToggleEnabled,
   climateColor,
+  playbackState = 'idle',
   onPlay,
   isDragging,
   dropPosition,
@@ -40,28 +48,66 @@ export function TrackListItem({
 }: TrackListItemProps): React.JSX.Element {
   const [isRemoving, setIsRemoving] = useState(false)
   const diagnostic = useDiagnosticsStore((s) => s.unplayable[track.id])
+  const enabled = isTrackEnabled(track)
+  const effectivePlaybackState: TrackPlaybackState = enabled ? playbackState : 'idle'
+  const isActive = effectivePlaybackState !== 'idle'
+  const accentColor = climateColor ?? 'var(--color-accent)'
 
   function handleDelete(): void {
     setIsRemoving(true)
     setTimeout(() => onDelete(track.id), 200)
   }
 
+  const activeRowShadow = isActive
+    ? climateColor
+      ? `inset 2px 0 0 ${climateColor}, inset 0 0 0 1px ${climateColor}33`
+      : 'inset 2px 0 0 var(--color-accent)'
+    : undefined
+
+  const activeRowBackground = isActive
+    ? climateColor
+      ? `${climateColor}${effectivePlaybackState === 'playing' ? '1A' : '12'}`
+      : 'var(--color-accent-muted)'
+    : undefined
+
+  const playButtonLabel = !enabled
+    ? `${track.title} is disabled`
+    : effectivePlaybackState === 'playing'
+      ? `Playing ${track.title}`
+      : effectivePlaybackState === 'paused'
+        ? `Paused: ${track.title}`
+        : `Play ${track.title}`
+
+  const playButtonTitle = !enabled
+    ? 'Enable track to play'
+    : effectivePlaybackState === 'playing'
+      ? 'Playing now'
+      : effectivePlaybackState === 'paused'
+        ? 'Paused'
+        : undefined
+
   return (
     <div
       data-track-row
+      data-track-enabled={enabled ? 'true' : 'false'}
+      data-track-playback={effectivePlaybackState}
       onDragOver={onDragOver}
       onDrop={onDrop}
-      className={`group flex h-12 min-w-0 items-center gap-2 rounded-md px-2 hover:bg-surface-2 ${isDragging ? 'opacity-40' : ''}`}
+      className={cn(
+        'group flex h-12 min-w-0 items-center gap-2 rounded-md px-2 transition-colors hover:bg-surface-2',
+        isDragging && 'opacity-40',
+      )}
       style={{
         animation: isRemoving
           ? 'track-fade-out 200ms ease-out forwards'
           : 'track-fade-in 200ms ease-out',
+        backgroundColor: activeRowBackground,
         boxShadow:
           dropPosition === 'before'
             ? 'inset 0 2px 0 var(--color-accent)'
             : dropPosition === 'after'
               ? 'inset 0 -2px 0 var(--color-accent)'
-              : undefined,
+              : activeRowShadow,
       }}
     >
       <button
@@ -84,24 +130,93 @@ export function TrackListItem({
       >
         <GripVertical className="size-3.5" />
       </button>
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabled}
+              aria-label={`${enabled ? 'Disable' : 'Enable'} ${track.title}`}
+              onClick={() => onToggleEnabled(track.id, !enabled)}
+              className="flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-surface-3"
+            >
+              <span
+                className={cn(
+                  'size-3 rounded-full border-2 transition-all',
+                  enabled ? 'border-transparent' : 'border-text-tertiary',
+                )}
+                style={enabled ? { backgroundColor: accentColor } : undefined}
+              />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={8}>
+            <p>{enabled ? 'Included in this scene' : 'Disabled — excluded from playback'}</p>
+          </TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
       {onPlay && (
         <Button
           variant="ghost"
           size="icon-xs"
-          className="shrink-0"
-          style={{ color: climateColor }}
-          onClick={() => onPlay(track.id)}
-          aria-label={`Play ${track.title}`}
+          disabled={!enabled}
+          className={cn('shrink-0', !enabled && 'cursor-not-allowed text-text-tertiary opacity-35')}
+          style={enabled ? { color: accentColor } : undefined}
+          onClick={() => {
+            if (enabled) onPlay(track.id)
+          }}
+          aria-label={playButtonLabel}
+          title={playButtonTitle}
         >
-          <Play className="size-3.5" />
+          {effectivePlaybackState === 'playing' ? (
+            <span
+              className="flex h-3.5 w-3.5 items-end justify-center gap-[2px]"
+              aria-hidden="true"
+            >
+              {EQUALIZER_BAR_DELAYS.map((delay, index) => (
+                <span
+                  key={delay}
+                  className="h-3.5 w-[2px] rounded-full"
+                  style={{
+                    backgroundColor: accentColor,
+                    transformOrigin: 'bottom',
+                    animation: `ambient-pulse 1.1s ease-in-out ${delay} infinite`,
+                    maxHeight: index === 1 ? '14px' : '11px',
+                  }}
+                />
+              ))}
+            </span>
+          ) : effectivePlaybackState === 'paused' ? (
+            <Pause className="size-3.5 opacity-80" />
+          ) : (
+            <Play className="size-3.5" />
+          )}
         </Button>
       )}
       {track.source === 'youtube' ? (
-        <Youtube className="size-4 shrink-0 text-text-secondary" />
+        <Youtube
+          className={cn(
+            'size-4 shrink-0',
+            enabled ? 'text-text-secondary' : 'text-text-tertiary opacity-50',
+          )}
+        />
       ) : (
-        <Music className="size-4 shrink-0 text-text-secondary" />
+        <Music
+          className={cn(
+            'size-4 shrink-0',
+            enabled ? 'text-text-secondary' : 'text-text-tertiary opacity-50',
+          )}
+        />
       )}
-      <span className="min-w-0 flex-1 truncate text-[13px] text-text-primary">{track.title}</span>
+      <span
+        className={cn(
+          'min-w-0 flex-1 truncate text-[13px]',
+          enabled ? 'text-text-primary' : 'text-text-tertiary opacity-70',
+          isActive && 'font-medium',
+        )}
+      >
+        {track.title}
+      </span>
       {diagnostic && (
         <TooltipProvider>
           <Tooltip>
@@ -118,7 +233,7 @@ export function TrackListItem({
           </Tooltip>
         </TooltipProvider>
       )}
-      <span className="shrink-0 text-[13px] text-text-tertiary">
+      <span className={cn('shrink-0 text-[13px] text-text-tertiary', !enabled && 'opacity-50')}>
         {formatDuration(track.duration)}
       </span>
       <Button

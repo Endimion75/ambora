@@ -19,6 +19,7 @@ import type {
   Track,
 } from './types'
 import { resolveRemoteLabel } from './remoteLabel'
+import { isTrackEnabled } from './track'
 
 function toRemoteSound(
   sound: SoundboardSound,
@@ -62,7 +63,7 @@ function toRemoteClimate(climate: Climate): RemoteClimate {
     color: climate.color,
     icon: climate.icon,
     order: climate.order,
-    tracks: climate.tracks.map(toRemoteTrack),
+    tracks: climate.tracks.filter(isTrackEnabled).map(toRemoteTrack),
   }
   if (climate.ambientLayers && climate.ambientLayers.length > 0) {
     remote.ambientLayers = climate.ambientLayers.map(toRemoteAmbientLayer)

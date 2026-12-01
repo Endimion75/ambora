@@ -67,6 +67,12 @@ interface CampaignStore {
   addTrack: (campaignId: string, climateId: string, track: Omit<Track, 'id' | 'order'>) => void
   removeTrack: (campaignId: string, climateId: string, trackId: string) => void
   reorderTracks: (campaignId: string, climateId: string, trackIds: string[]) => void
+  setTrackEnabled: (
+    campaignId: string,
+    climateId: string,
+    trackId: string,
+    enabled: boolean,
+  ) => void
   updateTrackDuration: (
     campaignId: string,
     climateId: string,
@@ -626,6 +632,15 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
         updatedAt: now(),
       }
     })
+    set({ campaigns })
+    persist(campaigns)
+  },
+
+  setTrackEnabled: (campaignId, climateId, trackId, enabled) => {
+    const campaigns = mapClimate(get().campaigns, campaignId, climateId, (cl) => ({
+      ...cl,
+      tracks: cl.tracks.map((t) => (t.id === trackId ? { ...t, enabled } : t)),
+    }))
     set({ campaigns })
     persist(campaigns)
   },

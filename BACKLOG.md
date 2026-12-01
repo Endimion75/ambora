@@ -14,12 +14,13 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                           |
-| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------ |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (pending manual sign-off) |
-| F06 | Sequential ambient playback mode                           | High     | Planned - Task 006                               |
-| F07 | Ambient clip reordering                                    | High     | Planned - Task 006                               |
-| F04 | Portable campaign backup including audio assets            | High     | Planned - Task 007                               |
+| ID  | Feature                                                    | Priority | Status                                             |
+| --- | ---------------------------------------------------------- | -------- | -------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (pending manual sign-off)   |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (pending manual sign-off) |
+| F06 | Sequential ambient playback mode                           | High     | Planned - Task 006                                 |
+| F07 | Ambient clip reordering                                    | High     | Planned - Task 006                                 |
+| F04 | Portable campaign backup including audio assets            | High     | Planned - Task 007                                 |
 
 ## Deferred functionality
 
@@ -39,6 +40,7 @@ Deferral does not mean rejection.
 | F16 | Remote synchronization coalescing         | Low      | Elettrico climate controls branch                       |
 | F17 | Light theme and contrast improvements     | Low      | Elettrico mixer branch                                  |
 | F18 | Development latency diagnostics           | Low      | Elettrico climate controls branch                       |
+| F19 | Extend presets to include music settings  | Medium   | Deferred follow-up to Task 005 / Task 005-B             |
 
 ## Feature notes
 
@@ -47,6 +49,13 @@ Deferral does not mean rejection.
 Save alternative configurations of the same climate without
 duplicating its audio assets. Support loading variations,
 temporary live changes and restoring authored defaults.
+
+### F19 - Extend presets to music settings
+
+Deferred follow-up to Ambience Presets (Task 005) and Music Track
+Toggles (Task 005-B): consider allowing climate presets to capture
+music configuration such as enabled/disabled tracks and per-climate
+music volume alongside ambient layer settings.
 
 ### F04 - Portable campaigns
 

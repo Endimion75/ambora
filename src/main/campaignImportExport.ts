@@ -169,6 +169,9 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
       if (!isOptionalFiniteNumber(track.duration)) {
         return `Export payload climate[${ci}].tracks[${ti}].duration is invalid`
       }
+      if (track.enabled !== undefined && typeof track.enabled !== 'boolean') {
+        return `Export payload climate[${ci}].tracks[${ti}].enabled is invalid`
+      }
       if (!isFiniteNumber(track.order)) {
         return `Export payload climate[${ci}].tracks[${ti}].order is invalid`
       }

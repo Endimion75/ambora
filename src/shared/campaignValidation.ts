@@ -249,6 +249,9 @@ function validateTrack(raw: unknown, path: string): string | null {
   if (!isOptionalFiniteNumber(raw.duration)) {
     return `${path}.duration must be a finite number`
   }
+  if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
+    return `${path}.enabled must be a boolean`
+  }
   if (!isFiniteNumber(raw.order)) {
     return `${path}.order must be a finite number`
   }

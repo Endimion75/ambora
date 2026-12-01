@@ -148,6 +148,8 @@ export interface Track {
   youtubeUrl?: string
   localFilePath?: string
   duration?: number
+  /** Whether this track is eligible for playback. Omitted/`undefined` is treated as enabled. */
+  enabled?: boolean
   order: number
 }
 

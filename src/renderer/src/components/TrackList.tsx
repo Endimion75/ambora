@@ -3,23 +3,33 @@ import { Music } from 'lucide-react'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { TrackListItem } from '@/components/TrackListItem'
 import { moveItemId, reorderItemIds, TRACK_DRAG_TYPE, type DropPosition } from '@/lib/reorderItems'
+import { getTrackPlaybackState } from '@/lib/trackPlaybackState'
+import { useAudioStore } from '@/store/audioStore'
 import type { Track } from '@/lib/types'
+import { isTrackEnabled } from '../../../shared/track'
 
 interface TrackListProps {
+  climateId: string
   tracks: Track[]
   onDeleteTrack: (trackId: string) => void
+  onToggleTrackEnabled: (trackId: string, enabled: boolean) => void
   climateColor?: string
   onPlayTrack?: (trackId: string) => void
   onReorderTracks: (trackIds: string[]) => void
 }
 
 export function TrackList({
+  climateId,
   tracks,
   onDeleteTrack,
+  onToggleTrackEnabled,
   climateColor,
   onPlayTrack,
   onReorderTracks,
 }: TrackListProps): React.JSX.Element {
+  const activeClimateId = useAudioStore((state) => state.activeClimateId)
+  const activeTrackId = useAudioStore((state) => state.activeTrackId)
+  const isPlaying = useAudioStore((state) => state.isPlaying)
   const sorted = [...tracks].sort((a, b) => a.order - b.order)
   const [draggedTrackId, setDraggedTrackId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{
@@ -98,7 +108,16 @@ export function TrackList({
               else gripRefs.current.delete(track.id)
             }}
             onDelete={onDeleteTrack}
+            onToggleEnabled={onToggleTrackEnabled}
             climateColor={climateColor}
+            playbackState={getTrackPlaybackState({
+              climateId,
+              trackId: track.id,
+              trackEnabled: isTrackEnabled(track),
+              activeClimateId,
+              activeTrackId,
+              isPlaying,
+            })}
             onPlay={onPlayTrack}
             isDragging={draggedTrackId === track.id}
             dropPosition={dropTarget?.trackId === track.id ? dropTarget.position : null}

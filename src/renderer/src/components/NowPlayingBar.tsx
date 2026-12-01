@@ -8,6 +8,7 @@ import { useAudioEngine } from '@/hooks/useAudioEngine'
 import { NormalizationIndicator } from '@/components/NormalizationIndicator'
 import { NowPlayingProgress } from '@/components/NowPlayingProgress'
 import { DEFAULTS } from '@/lib/constants'
+import { isTrackEnabled } from '../../../shared/track'
 
 export function NowPlayingBar(): React.JSX.Element {
   const {
@@ -29,6 +30,7 @@ export function NowPlayingBar(): React.JSX.Element {
   let trackTitle: string | null = null
   let trackDuration: number | undefined
   let hasTracks = false
+  let hasAmbientLayers = false
 
   if (activeClimateId) {
     for (const campaign of campaigns) {
@@ -36,7 +38,8 @@ export function NowPlayingBar(): React.JSX.Element {
       if (climate) {
         climateName = climate.name
         climateColor = climate.color
-        hasTracks = climate.tracks.length > 0
+        hasTracks = climate.tracks.some(isTrackEnabled)
+        hasAmbientLayers = (climate.ambientLayers ?? []).length > 0
         if (activeTrackId) {
           const track = climate.tracks.find((t) => t.id === activeTrackId)
           if (track) {
@@ -107,7 +110,9 @@ export function NowPlayingBar(): React.JSX.Element {
               !hasTracks && (
                 <>
                   <span className="text-[13px] text-text-tertiary">&middot;</span>
-                  <span className="text-[13px] text-text-secondary">Ambience only</span>
+                  <span className="text-[13px] text-text-secondary">
+                    {hasAmbientLayers ? 'Ambience only' : 'Music disabled'}
+                  </span>
                 </>
               )
             )}

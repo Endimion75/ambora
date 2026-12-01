@@ -36,6 +36,7 @@ import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import { TRACK_DRAG_TYPE } from '@/lib/reorderItems'
 import { normalizeRemoteLabel, remoteLabelFallback } from '../../../shared/remoteLabel'
+import { isTrackEnabled } from '../../../shared/track'
 
 interface ClimateDetailProps {
   climate: Climate
@@ -49,7 +50,8 @@ export function ClimateDetail({
   onClose,
 }: ClimateDetailProps): React.JSX.Element {
   const campaignId = campaign.id
-  const { updateClimate, deleteClimate, addTrack, removeTrack, reorderTracks } = useCampaignStore()
+  const { updateClimate, deleteClimate, addTrack, removeTrack, reorderTracks, setTrackEnabled } =
+    useCampaignStore()
   const audioEngine = useAudioEngine()
   const activeClimateId = useAudioStore((state) => state.activeClimateId)
   const isPlaying = useAudioStore((state) => state.isPlaying)
@@ -72,6 +74,7 @@ export function ClimateDetail({
   })
 
   const Icon = ICON_MAP[climate.icon as ClimateIconName]
+  const enabledTrackCount = climate.tracks.filter(isTrackEnabled).length
   const ambientLayerCount = (climate.ambientLayers ?? []).length
   const isThisClimatePlaying = activeClimateId === climate.id && isPlaying
 
@@ -150,17 +153,14 @@ export function ClimateDetail({
   }
 
   async function handlePlayTrack(trackId: string): Promise<void> {
-    const { activeClimateId, activeTrackId, isPlaying, isFadingToSilence } =
-      useAudioStore.getState()
-    // Crossfade within the climate only when it's actively playing music.
-    // An active climate with no activeTrackId is ambience-only, so clicking a
-    // track must activate a music channel rather than attempting a skip.
-    if (
-      activeClimateId === climate.id &&
-      activeTrackId !== null &&
-      isPlaying &&
-      !isFadingToSilence
-    ) {
+    const track = climate.tracks.find((item) => item.id === trackId)
+    if (!track || !isTrackEnabled(track)) return
+
+    const { activeClimateId, isPlaying, isFadingToSilence } = useAudioStore.getState()
+    // Crossfade/start within the climate when it is already actively playing
+    // (including ambience-only or all-music-disabled states) without restarting
+    // running ambient layers.
+    if (activeClimateId === climate.id && isPlaying && !isFadingToSilence) {
       await audioEngine.skipToTrack(trackId)
     } else {
       await audioEngine.activateClimate(climate, trackId)
@@ -369,7 +369,11 @@ export function ClimateDetail({
             <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-4">
                 <p className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
-                  Tracks ({climate.tracks.length})
+                  Tracks (
+                  {enabledTrackCount < climate.tracks.length
+                    ? `${enabledTrackCount}/${climate.tracks.length}`
+                    : climate.tracks.length}
+                  )
                 </p>
                 <div className="flex min-w-[160px] max-w-[260px] flex-1 items-center gap-3">
                   <span className="shrink-0 text-[11px] text-text-secondary">Volume</span>
@@ -411,8 +415,12 @@ export function ClimateDetail({
                 </div>
               )}
               <TrackList
+                climateId={climate.id}
                 tracks={climate.tracks}
                 onDeleteTrack={handleDeleteTrack}
+                onToggleTrackEnabled={(trackId, enabled) =>
+                  setTrackEnabled(campaignId, climate.id, trackId, enabled)
+                }
                 climateColor={climate.color}
                 onPlayTrack={handlePlayTrack}
                 onReorderTracks={(trackIds) => reorderTracks(campaignId, climate.id, trackIds)}
