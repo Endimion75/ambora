@@ -30,6 +30,12 @@ import {
   validateSingleCampaign,
 } from './campaignValidation'
 import { normalizeRemoteLabel } from './remoteLabel'
+import {
+  SOUNDBOARD_DUCKING_DEFAULTS,
+  clampDuckFadeSec,
+  clampDuckLevel,
+  resolveSoundboardDucking,
+} from './soundboardDucking'
 
 const MAX_IMPORT_CHARS = 8 * 1024 * 1024
 const MAX_PITCH_VARIATION = 20
@@ -211,6 +217,13 @@ export function exportCampaignToPortableShape(
       if (sound.icon) result.icon = sound.icon
       if (sound.iconColor) result.iconColor = sound.iconColor
       result.pitchVariation = clampPitch(sound.pitchVariation)
+      const ducking = resolveSoundboardDucking(sound)
+      if (ducking) {
+        result.duckBackground = true
+        result.duckMusicLevel = ducking.musicLevel
+        result.duckAmbientLevel = ducking.ambientLevel
+        result.duckFadeSec = ducking.fadeSec
+      }
       if (sound.duration !== undefined) result.duration = sound.duration
       return result
     })
@@ -822,6 +835,8 @@ export function deserializeExportedCampaign(
         discardedShortcutCount++
       }
       if (shortcutKey) importedShortcutKeys.add(shortcutKey)
+      const duckBackground = sound.duckBackground === true
+      const legacyDuckLevel = optionalFiniteNumber(sound.duckLevel)
       soundboard.push({
         id: crypto.randomUUID(),
         name: typeof sound.name === 'string' ? sound.name : 'Untitled Sound',
@@ -838,6 +853,23 @@ export function deserializeExportedCampaign(
             ? sound.playbackMode
             : 'restart',
         pitchVariation: clampPitch(optionalFiniteNumber(sound.pitchVariation)),
+        ...(duckBackground
+          ? {
+              duckBackground: true,
+              duckMusicLevel: clampDuckLevel(
+                optionalFiniteNumber(sound.duckMusicLevel) ?? legacyDuckLevel,
+                SOUNDBOARD_DUCKING_DEFAULTS.musicLevel,
+              ),
+              duckAmbientLevel: clampDuckLevel(
+                optionalFiniteNumber(sound.duckAmbientLevel) ?? legacyDuckLevel,
+                SOUNDBOARD_DUCKING_DEFAULTS.ambientLevel,
+              ),
+              duckFadeSec: clampDuckFadeSec(
+                optionalFiniteNumber(sound.duckFadeSec),
+                SOUNDBOARD_DUCKING_DEFAULTS.fadeSec,
+              ),
+            }
+          : {}),
         duration: optionalFiniteNumber(sound.duration),
         order: finiteNumberOr(sound.order, order),
       })

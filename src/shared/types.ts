@@ -25,6 +25,14 @@ export interface SoundboardSound {
   playbackMode: SoundboardPlaybackMode
   /** Symmetric random playback-rate range, 0-20%. Changes pitch and speed together. */
   pitchVariation?: number
+  /** Lower music and/or ambient audio while this sound is active. */
+  duckBackground?: boolean
+  /** Remaining music volume while ducking, 0-100 (100 = no reduction, 0 = silence). */
+  duckMusicLevel?: number
+  /** Remaining ambient volume while ducking, 0-100 (100 = no reduction, 0 = silence). */
+  duckAmbientLevel?: number
+  /** Fade duration in seconds when applying and restoring ducking. */
+  duckFadeSec?: number
   duration?: number
   order: number
 }

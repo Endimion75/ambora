@@ -5,6 +5,7 @@ import { YouTubePlayer, removeOrphanedYouTubeContainers } from './YouTubePlayer'
 import {
   GainNodeVolumeController,
   DirectVolumeController,
+  type DirectVolumeTarget,
   type VolumeController,
 } from './VolumeController'
 import { computeGainCorrection } from './LufsAnalyzer'
@@ -22,6 +23,9 @@ import {
   getAudioContext,
   getMusicOutputNode,
   getBusMeterAnalysers,
+  getMusicDuckMultiplier,
+  isMusicDuckingActive,
+  subscribeMusicDuckMultiplier,
   closeAudioContext,
 } from './audioContext'
 import { audioLog, extOf } from './audioLog'
@@ -74,11 +78,43 @@ type ChannelState = 'inactive' | 'loading' | 'active' | 'fading-out'
  */
 type EngineState = 'idle' | 'playing' | 'crossfading' | 'fading-to-silence' | 'ambient'
 
+/**
+ * Multiplicative volume stage for YouTube players so soundboard music ducking
+ * remains orthogonal to mixer, per-climate volume, crossfade, and AGC gain —
+ * mirroring the Web Audio `musicOutput` GainNode used for local music.
+ */
+class YouTubeVolumeStage implements DirectVolumeTarget {
+  private baseVolume = 0
+  private duckMultiplier: number
+
+  constructor(
+    private readonly player: ITrackPlayer,
+    initialDuckMultiplier: number,
+  ) {
+    this.duckMultiplier = initialDuckMultiplier
+  }
+
+  setVolume(volume: number): void {
+    this.baseVolume = volume
+    this.apply()
+  }
+
+  setDuckMultiplier(multiplier: number): void {
+    this.duckMultiplier = multiplier
+    this.apply()
+  }
+
+  private apply(): void {
+    this.player.setVolume(Math.max(0, Math.min(1, this.baseVolume * this.duckMultiplier)))
+  }
+}
+
 interface Channel {
   id: ChannelId
   gainNode: GainNode
   player: ITrackPlayer | null
   volumeController: VolumeController | null
+  youtubeVolumeStage: YouTubeVolumeStage | null
   state: ChannelState
 }
 
@@ -119,6 +155,7 @@ export class AudioEngine {
   private isActivationLoading = false
 
   private volumeUnsub: (() => void) | null = null
+  private musicDuckUnsub: (() => void) | null = null
   private onDurationAvailable: ((trackId: string, duration: number) => void) | null = null
   private climateSnapshots = new Map<string, ClimatePlaybackSnapshot>()
   /** Current loaded climate that must start at track 1 / second 0 on its next play. */
@@ -183,6 +220,7 @@ export class AudioEngine {
         gainNode: gainA,
         player: null,
         volumeController: null,
+        youtubeVolumeStage: null,
         state: 'inactive',
       }
 
@@ -194,10 +232,16 @@ export class AudioEngine {
         gainNode: gainB,
         player: null,
         volumeController: null,
+        youtubeVolumeStage: null,
         state: 'inactive',
       }
 
       this.subscribeToVolumeChanges()
+      this.musicDuckUnsub?.()
+      this.musicDuckUnsub = subscribeMusicDuckMultiplier((multiplier) => {
+        this.channelA?.youtubeVolumeStage?.setDuckMultiplier(multiplier)
+        this.channelB?.youtubeVolumeStage?.setDuckMultiplier(multiplier)
+      })
       this.startPositionMonitor()
     }
 
@@ -227,6 +271,17 @@ export class AudioEngine {
     return master * climateMusic
   }
 
+  private getActiveChannelVolume01(channel: Channel, overrideMaster01?: number): number {
+    const { volume, musicVolume } = useAudioStore.getState()
+    const master01 = overrideMaster01 ?? volume / 100
+    const climateMusic = Math.max(0, Math.min(100, this.currentClimate?.musicVolume ?? 100)) / 100
+    const base = master01 * (musicVolume / 100) * climateMusic
+    if (this.youtubeAGC.isActive() && channel.volumeController instanceof DirectVolumeController) {
+      return base * this.youtubeAGC.getCurrentGain()
+    }
+    return base
+  }
+
   private updateStore(
     updates: Partial<{
       isPlaying: boolean
@@ -253,7 +308,10 @@ export class AudioEngine {
       ) {
         const channel = this.getActiveChannel()
         if (channel.volumeController) {
-          this.crossfadeManager.setImmediate(channel.volumeController, this.getVolume01())
+          this.crossfadeManager.setImmediate(
+            channel.volumeController,
+            this.getActiveChannelVolume01(channel),
+          )
         }
       }
     })
@@ -266,13 +324,16 @@ export class AudioEngine {
     return new LocalPlayer(this.ensureContext())
   }
 
-  private createVolumeController(player: ITrackPlayer, gainNode: GainNode): VolumeController {
+  private createVolumeController(player: ITrackPlayer, channel: Channel): VolumeController {
     if (player.getMediaSource() !== null) {
       // Local file — volume through GainNode
-      return new GainNodeVolumeController(gainNode)
+      channel.youtubeVolumeStage = null
+      return new GainNodeVolumeController(channel.gainNode)
     }
-    // YouTube — volume through player.setVolume() via RAF
-    return new DirectVolumeController(player)
+    // YouTube — volume through player.setVolume() via RAF, multiplied by music ducking
+    const stage = new YouTubeVolumeStage(player, getMusicDuckMultiplier())
+    channel.youtubeVolumeStage = stage
+    return new DirectVolumeController(stage)
   }
 
   private connectPlayer(player: ITrackPlayer, channel: Channel): void {
@@ -293,6 +354,7 @@ export class AudioEngine {
       }
       channel.volumeController = null
     }
+    channel.youtubeVolumeStage = null
     const normChain = this.channelNormChains.get(channel.id)
     if (normChain) {
       normChain.dispose()
@@ -399,6 +461,7 @@ export class AudioEngine {
         channel.volumeController.dispose()
       }
       channel.volumeController = null
+      channel.youtubeVolumeStage = null
       channel.player.stop()
       channel.player.dispose()
       channel.player = null
@@ -455,7 +518,7 @@ export class AudioEngine {
 
     this.connectPlayer(player, channel)
 
-    const controller = this.createVolumeController(player, channel.gainNode)
+    const controller = this.createVolumeController(player, channel)
     channel.volumeController = controller
 
     // Ensure volume starts at 0 before play — the crossfade will ramp it up.
@@ -566,6 +629,7 @@ export class AudioEngine {
         }
       },
       () => this.getVolume01(),
+      () => isMusicDuckingActive(),
     )
   }
 
@@ -1508,7 +1572,10 @@ export class AudioEngine {
     if (previousVolume !== (climate.musicVolume ?? 100) && this.engineState === 'playing') {
       const channel = this.getActiveChannel()
       if (channel.volumeController) {
-        this.crossfadeManager.setImmediate(channel.volumeController, this.getVolume01())
+        this.crossfadeManager.setImmediate(
+          channel.volumeController,
+          this.getActiveChannelVolume01(channel),
+        )
       }
     }
 
@@ -1741,12 +1808,9 @@ export class AudioEngine {
       const channel = this.getActiveChannel()
       if (channel.volumeController) {
         const clamped = Math.max(0, Math.min(100, volume))
-        const musicBus = useAudioStore.getState().musicVolume / 100
-        const climateMusic =
-          Math.max(0, Math.min(100, this.currentClimate?.musicVolume ?? 100)) / 100
         this.crossfadeManager.setImmediate(
           channel.volumeController,
-          (clamped / 100) * musicBus * climateMusic,
+          this.getActiveChannelVolume01(channel, clamped / 100),
         )
       }
     }
@@ -1836,6 +1900,9 @@ export class AudioEngine {
     if (this.channelB) this.disposeChannel(this.channelB)
     removeOrphanedYouTubeContainers()
     this.volumeUnsub?.()
+    this.volumeUnsub = null
+    this.musicDuckUnsub?.()
+    this.musicDuckUnsub = null
     closeAudioContext()
     this.audioContext = null
     this.channelA = null

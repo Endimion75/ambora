@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/campaign-backup` (branched after Task 006 manual acceptance)
+- **Active Branch**: `dev/soundboard-ducking` (branched after Task 007 / 007-R1)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -721,6 +721,56 @@ Remaining limitations:
   - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
   - ESLint on all 11 touched files: **0 errors, 0 warnings**.
   - `npm run build`: **Pass** (`out/main/index.js` `275.87 kB`, `out/preload/index.js` `5.31 kB`, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+
+### Task 008-A — Soundboard Background Ducking (2026-12-01)
+
+- **Scope & attribution (`dev/soundboard-ducking`)**:
+  - Implemented backlog item `F05` (Soundboard background ducking), selectively adapted from community contribution `elettrico/feature/general-controls-and-mixer` by **Elettrico** (`elettrico@gmail.com`, commit `a95054d`) onto the current architecture without merging the contributor branch.
+  - Preserved all Task 001–007 safeguards, zero new npm dependencies, zero IPC/preload expansion (`out/preload/index.js` unchanged at `5.31 kB`), and existing remote DTO contracts.
+- **Key architectural adaptations from `a95054d`**:
+  - **Shared ducking model & backward compatibility (`src/shared/soundboardDucking.ts`, `src/shared/types.ts`, `src/shared/exportTypes.ts`, `src/shared/campaignValidation.ts`, `src/shared/campaignSerialization.ts`, `src/main/campaignImportExport.ts`, `src/renderer/src/store/campaignStore.ts`)**:
+    - Added optional `SoundboardSound` fields (`duckBackground`, `duckMusicLevel`, `duckAmbientLevel`, `duckFadeSec`; defaults `20%`, `20%`, `1.0s`, clamped to `0–100%` and `0–5s`), disabled by default for existing sounds.
+    - Kept `AMBORA_FILE_VERSION = 5` (omitting ducking fields on export when disabled) so legacy campaigns, v1–v5 `.ambora` exports (with or without preserved local paths), and portable `.ambora.zip` archives remain fully compatible; also accepts legacy experimental `duckLevel` on load/import.
+  - **Unified multiplicative bus ducking for Local Music, Ambient & YouTube (`src/renderer/src/audio/audioContext.ts`, `src/renderer/src/audio/AudioEngine.ts`, `src/renderer/src/audio/YouTubeAGC.ts`, `src/renderer/src/store/audioStore.ts`)**:
+    - Drives Web Audio `musicOutput` and `ambientOutput` `GainNode`s with independent per-bus linear ramps (avoiding interrupting an unrelated bus's ongoing ramp when only the other bus changes, and initializing lazily created buses to any active duck state).
+    - Added `YouTubeVolumeStage` in `AudioEngine` subscribed to the same smooth music ducking multiplier ramp so YouTube tracks duck and restore smoothly without restarting or reloading the iframe player, even across track changes/crossfades and live mixer/climate adjustments.
+    - Extended `YouTubeAGC` with a `shouldHoldGain` callback (`isMusicDuckingActive()`) so Windows loopback AGC holds its current loudness estimate steady while music is ducked instead of reacting to loud soundboard SFX or attenuated music, resuming seamlessly once music finishes restoring.
+    - Because ducking is strictly multiplicative and orthogonal to Master, Music, Ambient, SFX, per-climate `musicVolume`, ambient presets, and Live adjustments, manual mixer changes during ducking take effect immediately, persist normally, and restoration always returns to the latest configured levels rather than stale captured values.
+  - **Soundboard lifecycle & overlap semantics (`src/renderer/src/audio/SoundboardEngine.ts`)**:
+    - Uses strongest-reduction-wins independently per bus across overlapping voices (e.g., 30% + 60% music retains 30% until the 30% voice finishes, then transitions to 60%, then restores to 100%).
+    - Restores smoothly on natural voice completion (`ended`), manual `stop()` (including looping sounds), `stopAll()`, or retrigger edits; guarantees zero stale ducking on decode failure, `source.start()` failure, `dispose()`, or `AudioContext` swap (`resetBackgroundDuck()`).
+    - Keeps Soundboard SFX routed directly to `getAudioOutputNode()`, leaving SFX unaffected by background ducking.
+    - All existing trigger paths (expanded Play, compact pads, keyboard shortcuts, phone remote `trigger-soundboard`) flow through `SoundboardEngine.trigger()` consistently.
+  - **Progressive-disclosure UI & Live indicators (`src/renderer/src/components/Soundboard.tsx`, `src/renderer/src/components/AudioMixer.tsx`, `src/renderer/src/components/ActiveSounds.tsx`)**:
+    - Added a compact `Duck background audio` toggle to each soundboard editor row, revealing `Music`, `Ambience`, and `Fade` `WheelSlider` controls only when enabled; updated `isEditableTarget()` so checkboxes/sliders do not block letter shortcuts.
+    - Added unobtrusive per-bus `D` indicators in the Live `AudioMixer` and `ActiveSounds` Music/Ambient headers while each respective bus is actively ducked (ephemeral `audioStore` state, never persisted).
+- **Automated verification (Task 008-A)**:
+  - Added `tests/unit/soundboardDucking.test.ts` (10 tests covering default non-ducking behaviour, independent music/ambient ducking & SFX isolation, looping sounds, overlapping strengths per bus, retriggering & decode/`start()` failures, local music/ambient mixer adjustments during ducking, smooth YouTube ducking + mixer adjustments + `YouTubeAGC` gain-hold, `stopAll`/`dispose`/`AudioContext` swap cleanup, and persistence/validation/config-export/portable-ZIP round trips + legacy compatibility).
+  - `npm run test`: **49 files, 472 passed** (+10 new tests over Task 007-R1's 462).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 17 touched/new files: **0 errors**, **0 warnings** on all 16 LF files, **0 non-CRLF warnings** on `YouTubeAGC.ts`.
+  - `npm run build`: **Pass** (`out/main/index.js` `279.03 kB`, `out/preload/index.js` `5.31 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Remaining runtime verification (pending owner acceptance — Electron not launched during task, per Development Lesson 001)**:
+  - Verify audible local music, ambient layers, YouTube playback (including Windows loopback `YouTubeAGC`), overlapping SFX ducking, live mixer adjustments during ducking, keyboard/remote triggers, restart persistence, and `.ambora` / `.ambora.zip` export/import in the isolated `ambora-dev` profile.
+
+### Task 008-A-R1 — Remote & Compact Soundboard Usability Fix (2026-12-01)
+
+- **Context**: Task 008-A manual testing passed except that soundboard sounds without an assigned icon or keyboard shortcut did not appear in the phone remote (a pre-existing filter in `remote/remote.js` `getSoundboardSounds()`, mirrored by an equivalent shortcut-only filter in the desktop compact soundboard pad view).
+- **Changes** (zero remote DTO, IPC, preload, or dependency changes; local paths remain stripped):
+  - **Remote soundboard (`remote/remote.js`, `remote/remote.css`)**:
+    - Removed the icon/shortcut visibility filter in `getSoundboardSounds()` so all active-campaign soundboard sounds render in ascending `order`.
+    - Applied the 3-tier pad visual priority in `soundboardPadVisual()` (`hasOwnProperty`-guarded valid icon → uppercase keyboard shortcut → generic `Volume2` audio icon fallback).
+    - Displayed the escaped sound name beneath every pad (`.soundboard__name`, 2-line clamp with `overflow-wrap: anywhere`) inside a compact, responsive multi-row scrollable grid (`repeat(auto-fill, minmax(68px, 1fr))`) while preserving full-name `title` / `aria-label` access, playback progress/loop rings inside `.soundboard__key`, unavailable retry state, and `trigger-soundboard` commands.
+  - **Desktop soundboard (`src/renderer/src/lib/soundboardPad.ts`, `src/renderer/src/components/SoundKey.tsx`, `src/renderer/src/components/Soundboard.tsx`)**:
+    - Removed the obsolete `"hidden from the phone remote"` / `"Assign an icon or letter to show this sound on the phone"` desktop warning icon and tooltip (preserving `<RelinkSoundWarning>` for unavailable audio files).
+    - Removed the shortcut-only filter (`assignedSounds`) from the desktop compact soundboard pad view so all campaign sounds render in order with the same icon → shortcut → generic `Volume2` fallback priority (suppressing empty corner shortcut badges in `SoundKey`), labelled beneath each pad in a responsive multi-row grid with full-name tooltips and preserved retry/Shift-100%/progress behaviour.
+- **Automated verification (Task 008-A-R1)**:
+  - Added `tests/unit/remoteSoundboardVisibility.test.ts` (4 tests executing `remote/sound-icons.js` + `remote/remote.js` end-to-end in a simulated DOM/WebSocket harness plus desktop `resolveSoundboardPadVisual` and `toRemoteCampaigns` checks: all-sound visibility & ordering, 3-tier visual priority & prototype-key rejection, sound names & XSS-safe escaping, unavailable retry state, activity rings, trigger command dispatch, empty-campaign hiding, and zero path leakage).
+  - `node --check remote/remote.js`: **Pass** (0 syntax errors).
+  - `npm run test`: **50 files, 476 passed** (+4 new tests over Task 008-A's 472).
+  - `npm run typecheck`: **Pass (0 errors)**.
+  - ESLint on touched TS files: **0 errors**, **0 warnings** on `soundboardPad.ts`, `Soundboard.tsx`, and `remoteSoundboardVisibility.test.ts`; **0 non-CRLF warnings** on `SoundKey.tsx`.
+  - `npm run build`: **Pass** (`out/main/index.js` `279.03 kB`, `out/preload/index.js` `5.31 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
 
 ## Development Lesson 001 - Validate Before Implementing
 

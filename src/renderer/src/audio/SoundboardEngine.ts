@@ -1,7 +1,13 @@
-import { getAudioContext, getAudioOutputNode } from './audioContext'
+import {
+  getAudioContext,
+  getAudioOutputNode,
+  resetBackgroundDuck,
+  setBackgroundDuck,
+} from './audioContext'
 import { localAudioUrl } from '@/lib/localAudioUrl'
 import { useAudioStore } from '@/store/audioStore'
 import type { SoundboardPlaybackMode, SoundboardSound } from '@/lib/types'
+import { resolveSoundboardDucking } from '../../../shared/soundboardDucking'
 import { randomPlaybackRate } from './playbackVariation'
 import { userFacingAudioFailure } from './probeTrack'
 import { audioLog, extOf } from './audioLog'
@@ -38,6 +44,10 @@ interface Voice {
   gain: GainNode
   startedAtMs: number
   durationMs?: number
+  duckMusicLevel?: number
+  duckAmbientLevel?: number
+  duckFadeSec?: number
+  duckActive?: boolean
 }
 
 /** Low-latency, polyphonic playback for campaign-wide sound effects. */
@@ -53,6 +63,12 @@ export class SoundboardEngine {
   private generations = new Map<string, number>()
   private pending = new Set<string>()
   private listeners = new Set<ActivityListener>()
+  private currentMusicDuckLevel = 100
+  private currentAmbientDuckLevel = 100
+  private musicDuckIndicator = false
+  private ambientDuckIndicator = false
+  private musicDuckIndicatorTimer: ReturnType<typeof setTimeout> | null = null
+  private ambientDuckIndicatorTimer: ReturnType<typeof setTimeout> | null = null
 
   static getInstance(): SoundboardEngine {
     if (!SoundboardEngine.instance) SoundboardEngine.instance = new SoundboardEngine()
@@ -147,7 +163,6 @@ export class SoundboardEngine {
       this.generations.set(sound.id, generation)
       this.pending.add(sound.id)
     }
-    if (action === 'restart') this.stopVoices(sound.id, STOP_FADE_SECONDS)
 
     let buffer: AudioBuffer
     try {
@@ -155,6 +170,9 @@ export class SoundboardEngine {
     } catch (error) {
       if (generation !== null && this.generations.get(sound.id) === generation) {
         this.pending.delete(sound.id)
+      }
+      if (action === 'restart') {
+        this.stopVoices(sound.id, STOP_FADE_SECONDS, true)
       }
       const detail = error instanceof Error ? error.message : 'Could not decode audio file'
       const reason = userFacingAudioFailure(detail, true)
@@ -172,15 +190,27 @@ export class SoundboardEngine {
     this.pending.delete(sound.id)
     useDiagnosticsStore.getState().clearUnplayable(sound.id)
 
+    const deactivatedDuckFade =
+      action === 'restart' ? this.stopVoices(sound.id, STOP_FADE_SECONDS, false) : null
+
     const activeCtx = this.ensureGraph()
     const source = activeCtx.createBufferSource()
     const gain = activeCtx.createGain()
     const playbackRate = randomPlaybackRate(sound.pitchVariation)
+    const ducking = resolveSoundboardDucking(sound)
     const voice: Voice = {
       source,
       gain,
       startedAtMs: Date.now(),
       durationMs: mode === 'loop' ? undefined : (buffer.duration / playbackRate) * 1000,
+      ...(ducking
+        ? {
+            duckMusicLevel: ducking.musicLevel,
+            duckAmbientLevel: ducking.ambientLevel,
+            duckFadeSec: ducking.fadeSec,
+            duckActive: true,
+          }
+        : {}),
     }
     source.buffer = buffer
     source.loop = mode === 'loop'
@@ -192,9 +222,10 @@ export class SoundboardEngine {
     const voices = this.voices.get(sound.id) ?? new Set<Voice>()
     voices.add(voice)
     this.voices.set(sound.id, voices)
-    this.emitActivity(sound.id)
 
     source.addEventListener('ended', () => {
+      const wasActivelyDucking = voice.duckActive === true
+      voice.duckActive = false
       source.disconnect()
       gain.disconnect()
       const live = this.voices.get(sound.id)
@@ -202,20 +233,57 @@ export class SoundboardEngine {
       if (!live || live.size === 0) {
         this.voices.delete(sound.id)
       }
+      if (wasActivelyDucking) {
+        this.updateBackgroundDuck(voice.duckFadeSec ?? 0)
+      }
       this.emitActivity(sound.id)
     })
-    source.start()
+
+    try {
+      source.start()
+    } catch (error) {
+      voice.duckActive = false
+      source.disconnect()
+      gain.disconnect()
+      voices.delete(voice)
+      if (voices.size === 0) {
+        this.voices.delete(sound.id)
+      }
+      if (deactivatedDuckFade !== null) {
+        this.updateBackgroundDuck(deactivatedDuckFade)
+      }
+      this.emitActivity(sound.id)
+      throw error
+    }
+
+    if (voice.duckActive === true) {
+      this.updateBackgroundDuck(voice.duckFadeSec ?? 0)
+    } else if (deactivatedDuckFade !== null) {
+      this.updateBackgroundDuck(deactivatedDuckFade)
+    }
+    this.emitActivity(sound.id)
   }
 
   stop(soundId: string, fadeSeconds = STOP_FADE_SECONDS): void {
     this.generations.set(soundId, (this.generations.get(soundId) ?? 0) + 1)
     this.pending.delete(soundId)
-    this.stopVoices(soundId, fadeSeconds)
+    this.stopVoices(soundId, fadeSeconds, true)
   }
 
   stopAll(fadeSeconds = STOP_FADE_SECONDS): void {
     const soundIds = new Set([...this.voices.keys(), ...this.pending])
-    for (const soundId of soundIds) this.stop(soundId, fadeSeconds)
+    let releasedDuckFade: number | null = null
+    for (const soundId of soundIds) {
+      this.generations.set(soundId, (this.generations.get(soundId) ?? 0) + 1)
+      this.pending.delete(soundId)
+      const fade = this.stopVoices(soundId, fadeSeconds, false)
+      if (fade !== null) {
+        releasedDuckFade = releasedDuckFade === null ? fade : Math.max(releasedDuckFade, fade)
+      }
+    }
+    if (releasedDuckFade !== null) {
+      this.updateBackgroundDuck(fadeSeconds <= 0 ? 0 : releasedDuckFade)
+    }
   }
 
   dispose(): void {
@@ -231,14 +299,33 @@ export class SoundboardEngine {
     this.ctx = null
   }
 
+  private clearDuckIndicatorTimers(): void {
+    if (this.musicDuckIndicatorTimer) {
+      clearTimeout(this.musicDuckIndicatorTimer)
+      this.musicDuckIndicatorTimer = null
+    }
+    if (this.ambientDuckIndicatorTimer) {
+      clearTimeout(this.ambientDuckIndicatorTimer)
+      this.ambientDuckIndicatorTimer = null
+    }
+  }
+
   private resetRuntime(): void {
     const soundIds = new Set([...this.voices.keys(), ...this.pending])
     const voices = [...this.voices.values()].flatMap((entries) => [...entries])
     this.voices.clear()
     this.pending.clear()
     this.generations.clear()
+    this.clearDuckIndicatorTimers()
+    this.currentMusicDuckLevel = 100
+    this.currentAmbientDuckLevel = 100
+    this.musicDuckIndicator = false
+    this.ambientDuckIndicator = false
+    useAudioStore.getState().setBackgroundDucking(false, false)
+    resetBackgroundDuck()
 
     for (const voice of voices) {
+      voice.duckActive = false
       try {
         voice.source.stop()
       } catch {
@@ -250,16 +337,123 @@ export class SoundboardEngine {
     for (const soundId of soundIds) this.emitActivity(soundId)
   }
 
-  private stopVoices(soundId: string, fadeSeconds: number): void {
+  /**
+   * Fade out and stop active voices for `soundId`.
+   * Returns the maximum configured duck fade duration among deactivated ducking
+   * voices, or `null` if none of the stopped voices were actively ducking.
+   */
+  private stopVoices(
+    soundId: string,
+    fadeSeconds: number,
+    recalculateDuck: boolean,
+  ): number | null {
     const voices = this.voices.get(soundId)
-    if (!voices || voices.size === 0 || !this.ctx) return
+    if (!voices || voices.size === 0 || !this.ctx) return null
     const now = this.ctx.currentTime
-    for (const voice of voices) {
-      voice.gain.gain.cancelScheduledValues(now)
-      voice.gain.gain.setValueAtTime(voice.gain.gain.value, now)
-      voice.gain.gain.linearRampToValueAtTime(0, now + fadeSeconds)
-      voice.source.stop(now + fadeSeconds)
+    let maxDuckFade: number | null = null
+    for (const voice of [...voices]) {
+      if (voice.duckActive === true) {
+        voice.duckActive = false
+        const fade = voice.duckFadeSec ?? 0
+        maxDuckFade = maxDuckFade === null ? fade : Math.max(maxDuckFade, fade)
+      }
+      try {
+        voice.gain.gain.cancelScheduledValues(now)
+        voice.gain.gain.setValueAtTime(voice.gain.gain.value, now)
+        voice.gain.gain.linearRampToValueAtTime(0, now + fadeSeconds)
+        voice.source.stop(now + fadeSeconds)
+      } catch {
+        // Source may already be stopped; ducking state has already been cleared.
+      }
     }
+    if (recalculateDuck && maxDuckFade !== null) {
+      this.updateBackgroundDuck(maxDuckFade)
+    }
+    return maxDuckFade
+  }
+
+  /**
+   * Recompute independent music and ambient ducking multipliers across all live
+   * voices. The strongest active reduction (lowest remaining %) wins per bus.
+   * Adapted from Elettrico's `general-controls-and-mixer` contribution (`a95054d`).
+   */
+  private updateBackgroundDuck(fadeSec: number): void {
+    let musicLevel = 100
+    let ambientLevel = 100
+    for (const voices of this.voices.values()) {
+      for (const voice of voices) {
+        if (voice.duckActive === true) {
+          musicLevel = Math.min(musicLevel, voice.duckMusicLevel ?? 100)
+          ambientLevel = Math.min(ambientLevel, voice.duckAmbientLevel ?? 100)
+        }
+      }
+    }
+
+    const prevMusic = this.currentMusicDuckLevel
+    const prevAmbient = this.currentAmbientDuckLevel
+    this.currentMusicDuckLevel = musicLevel
+    this.currentAmbientDuckLevel = ambientLevel
+
+    const duration = Math.max(0, Number.isFinite(fadeSec) ? fadeSec : 0)
+    setBackgroundDuck(musicLevel / 100, ambientLevel / 100, duration)
+
+    if (musicLevel < 100) {
+      if (this.musicDuckIndicatorTimer) {
+        clearTimeout(this.musicDuckIndicatorTimer)
+        this.musicDuckIndicatorTimer = null
+      }
+      this.musicDuckIndicator = true
+    } else if (prevMusic < 100) {
+      if (this.musicDuckIndicatorTimer) {
+        clearTimeout(this.musicDuckIndicatorTimer)
+        this.musicDuckIndicatorTimer = null
+      }
+      if (duration <= 0) {
+        this.musicDuckIndicator = false
+      } else {
+        this.musicDuckIndicator = true
+        this.musicDuckIndicatorTimer = setTimeout(() => {
+          this.musicDuckIndicatorTimer = null
+          if (this.currentMusicDuckLevel === 100) {
+            this.musicDuckIndicator = false
+            useAudioStore
+              .getState()
+              .setBackgroundDucking(this.musicDuckIndicator, this.ambientDuckIndicator)
+          }
+        }, duration * 1000)
+      }
+    }
+
+    if (ambientLevel < 100) {
+      if (this.ambientDuckIndicatorTimer) {
+        clearTimeout(this.ambientDuckIndicatorTimer)
+        this.ambientDuckIndicatorTimer = null
+      }
+      this.ambientDuckIndicator = true
+    } else if (prevAmbient < 100) {
+      if (this.ambientDuckIndicatorTimer) {
+        clearTimeout(this.ambientDuckIndicatorTimer)
+        this.ambientDuckIndicatorTimer = null
+      }
+      if (duration <= 0) {
+        this.ambientDuckIndicator = false
+      } else {
+        this.ambientDuckIndicator = true
+        this.ambientDuckIndicatorTimer = setTimeout(() => {
+          this.ambientDuckIndicatorTimer = null
+          if (this.currentAmbientDuckLevel === 100) {
+            this.ambientDuckIndicator = false
+            useAudioStore
+              .getState()
+              .setBackgroundDucking(this.musicDuckIndicator, this.ambientDuckIndicator)
+          }
+        }, duration * 1000)
+      }
+    }
+
+    useAudioStore
+      .getState()
+      .setBackgroundDucking(this.musicDuckIndicator, this.ambientDuckIndicator)
   }
 
   private emitActivity(soundId: string): void {

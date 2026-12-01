@@ -116,6 +116,10 @@ export interface ExportedSoundboardSound {
   iconColor?: string
   playbackMode: 'ignore' | 'stop' | 'restart' | 'multiple' | 'loop'
   pitchVariation?: number
+  duckBackground?: boolean
+  duckMusicLevel?: number
+  duckAmbientLevel?: number
+  duckFadeSec?: number
   duration?: number
   order: number
 }

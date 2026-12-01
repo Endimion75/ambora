@@ -471,6 +471,18 @@ function validateSoundboardSound(raw: unknown, path: string): string | null {
   if (!isOptionalFiniteNumber(raw.pitchVariation)) {
     return `${path}.pitchVariation must be a finite number`
   }
+  if (raw.duckBackground !== undefined && typeof raw.duckBackground !== 'boolean') {
+    return `${path}.duckBackground must be a boolean`
+  }
+  if (!isOptionalFiniteNumber(raw.duckMusicLevel)) {
+    return `${path}.duckMusicLevel must be a finite number`
+  }
+  if (!isOptionalFiniteNumber(raw.duckAmbientLevel)) {
+    return `${path}.duckAmbientLevel must be a finite number`
+  }
+  if (!isOptionalFiniteNumber(raw.duckFadeSec)) {
+    return `${path}.duckFadeSec must be a finite number`
+  }
   if (!isOptionalFiniteNumber(raw.duration)) {
     return `${path}.duration must be a finite number`
   }

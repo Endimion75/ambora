@@ -22,7 +22,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { ACCEPTED_AUDIO, ACCEPTED_AUDIO_EXTENSIONS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
 import { isInternalReorderDrag } from '@/lib/reorderItems'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
-import { SOUND_ICON_MAP, type SoundboardIconName } from '@/lib/soundIconMap'
+import { resolveSoundboardPadVisual, soundboardIconFor } from '@/lib/soundboardPad'
 import { activeShortcutAssignment } from '@/lib/soundboardShortcuts'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
@@ -38,23 +38,16 @@ function fileName(path: string): string {
   return path.split(/[\\/]/).pop() || 'Audio file unavailable'
 }
 
-function iconFor(
-  name: string | undefined,
-): (typeof SOUND_ICON_MAP)[SoundboardIconName] | undefined {
-  return name ? SOUND_ICON_MAP[name as SoundboardIconName] : undefined
-}
-
 function isLetter(key: string): boolean {
   return /^\p{L}$/u.test(key)
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
-  return (
-    target.isContentEditable ||
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement
-  )
+  const isTextInput =
+    target instanceof HTMLInputElement &&
+    !['checkbox', 'radio', 'range', 'button', 'submit', 'reset'].includes(target.type)
+  return target.isContentEditable || isTextInput || target instanceof HTMLTextAreaElement
 }
 
 function RelinkSoundWarning({
@@ -123,7 +116,6 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const unplayable = useDiagnosticsStore((state) => state.unplayable)
-  const assignedSounds = sounds.filter((sound) => sound.shortcutKey)
   const activeAssigningId = activeShortcutAssignment(assigningId, sounds)
   const unavailableCount = sounds.reduce(
     (count, sound) => count + (unplayable[sound.id] ? 1 : 0),
@@ -440,7 +432,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                             : (sound.shortcutKey?.toLocaleUpperCase() ?? 'Set')
                         }
                         activity={activityById[sound.id]}
-                        icon={iconFor(sound.icon)}
+                        icon={soundboardIconFor(sound.icon)}
                         iconColor={sound.iconColor}
                         onClick={() => setAssigningId(sound.id)}
                         aria-label={`Assign letter to ${sound.name}`}
@@ -468,21 +460,6 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                             reason={unplayable[sound.id].reason}
                             onRelink={(file) => relinkSound(sound.id, file)}
                           />
-                        ) : !sound.icon && !sound.shortcutKey ? (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span
-                                className="flex size-6 shrink-0 items-center justify-center text-text-tertiary"
-                                aria-label={`${sound.name} is hidden from the phone remote`}
-                                tabIndex={0}
-                              >
-                                <TriangleAlert className="size-3.5" />
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent side="top">
-                              Assign an icon or letter to show this sound on the phone
-                            </TooltipContent>
-                          </Tooltip>
                         ) : null}
                       </div>
                       <SoundIconPicker
@@ -569,6 +546,102 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                       >
                         <Trash2 className="size-3.5" />
                       </Button>
+                      <div className="col-span-full flex flex-wrap items-center gap-x-5 gap-y-2 pb-2 pt-0.5 pl-[56px]">
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] text-text-secondary">
+                          <input
+                            type="checkbox"
+                            checked={sound.duckBackground ?? false}
+                            className="size-3.5 accent-accent"
+                            aria-label={`${sound.name} duck background audio`}
+                            onChange={(event) => {
+                              const enabled = event.target.checked
+                              updateSoundboardSound(campaign.id, sound.id, {
+                                duckBackground: enabled,
+                                ...(enabled
+                                  ? {
+                                      duckMusicLevel:
+                                        sound.duckMusicLevel ?? SOUNDBOARD_DEFAULTS.duckMusicLevel,
+                                      duckAmbientLevel:
+                                        sound.duckAmbientLevel ??
+                                        SOUNDBOARD_DEFAULTS.duckAmbientLevel,
+                                      duckFadeSec:
+                                        sound.duckFadeSec ?? SOUNDBOARD_DEFAULTS.duckFadeSec,
+                                    }
+                                  : {}),
+                              })
+                            }}
+                          />
+                          Duck background audio
+                        </label>
+                        {sound.duckBackground && (
+                          <>
+                            <label
+                              className="flex min-w-[170px] items-center gap-2 text-[10px] text-text-tertiary"
+                              title="Remaining music volume while ducked (100% = no reduction, 0% = silence)"
+                            >
+                              <span className="shrink-0">Music</span>
+                              <WheelSlider
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={[sound.duckMusicLevel ?? SOUNDBOARD_DEFAULTS.duckMusicLevel]}
+                                className="min-w-20 flex-1"
+                                aria-label={`${sound.name} music remaining volume percent`}
+                                onValueChange={([duckMusicLevel]) =>
+                                  updateSoundboardSound(campaign.id, sound.id, { duckMusicLevel })
+                                }
+                              />
+                              <span className="w-8 text-right tabular-nums">
+                                {sound.duckMusicLevel ?? SOUNDBOARD_DEFAULTS.duckMusicLevel}%
+                              </span>
+                            </label>
+                            <label
+                              className="flex min-w-[185px] items-center gap-2 text-[10px] text-text-tertiary"
+                              title="Remaining ambience volume while ducked (100% = no reduction, 0% = silence)"
+                            >
+                              <span className="shrink-0">Ambience</span>
+                              <WheelSlider
+                                min={0}
+                                max={100}
+                                step={1}
+                                value={[
+                                  sound.duckAmbientLevel ?? SOUNDBOARD_DEFAULTS.duckAmbientLevel,
+                                ]}
+                                className="min-w-20 flex-1"
+                                aria-label={`${sound.name} ambience remaining volume percent`}
+                                onValueChange={([duckAmbientLevel]) =>
+                                  updateSoundboardSound(campaign.id, sound.id, {
+                                    duckAmbientLevel,
+                                  })
+                                }
+                              />
+                              <span className="w-8 text-right tabular-nums">
+                                {sound.duckAmbientLevel ?? SOUNDBOARD_DEFAULTS.duckAmbientLevel}%
+                              </span>
+                            </label>
+                            <label
+                              className="flex min-w-[150px] items-center gap-2 text-[10px] text-text-tertiary"
+                              title="Fade duration when lowering and restoring background audio"
+                            >
+                              <span className="shrink-0">Fade</span>
+                              <WheelSlider
+                                min={SOUNDBOARD_DEFAULTS.minDuckFadeSec}
+                                max={SOUNDBOARD_DEFAULTS.maxDuckFadeSec}
+                                step={0.1}
+                                value={[sound.duckFadeSec ?? SOUNDBOARD_DEFAULTS.duckFadeSec]}
+                                className="min-w-16 flex-1"
+                                aria-label={`${sound.name} ducking fade duration seconds`}
+                                onValueChange={([duckFadeSec]) =>
+                                  updateSoundboardSound(campaign.id, sound.id, { duckFadeSec })
+                                }
+                              />
+                              <span className="w-9 text-right tabular-nums">
+                                {(sound.duckFadeSec ?? SOUNDBOARD_DEFAULTS.duckFadeSec).toFixed(1)}s
+                              </span>
+                            </label>
+                          </>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -576,44 +649,62 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
             </div>
           )}
           {panelMode === 'compact' && (
-            <div className="border-t border-border-subtle p-3">
-              {assignedSounds.length > 0 ? (
-                <div className="grid w-fit max-w-full grid-cols-[repeat(6,44px)] gap-2">
-                  {assignedSounds.map((sound) => (
-                    <div key={sound.id} className="relative">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <SoundKey
-                            letter={sound.shortcutKey?.toLocaleUpperCase() ?? ''}
-                            activity={activityById[sound.id]}
-                            icon={iconFor(sound.icon)}
-                            iconColor={sound.iconColor}
-                            className={unplayable[sound.id] ? 'opacity-50' : undefined}
-                            size="large"
-                            onClick={(event) => void play(sound, event.shiftKey)}
-                            aria-label={
-                              unplayable[sound.id]
-                                ? `${sound.name}: ${unplayable[sound.id].reason}. Click to retry`
-                                : `Play ${sound.name}`
-                            }
-                          />
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          {sound.name} ·{' '}
-                          {unplayable[sound.id]?.reason ?? fileName(sound.localFilePath)}
-                        </TooltipContent>
-                      </Tooltip>
-                      {unplayable[sound.id] && (
-                        <TriangleAlert
-                          className="pointer-events-none absolute -top-1 -right-1 z-30 size-4 rounded-full bg-surface-1 text-warning"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </div>
-                  ))}
+            <div className="max-h-[38vh] overflow-y-auto border-t border-border-subtle p-3">
+              {sounds.length > 0 ? (
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(68px,84px))] gap-3">
+                  {sounds.map((sound) => {
+                    const visual = resolveSoundboardPadVisual(sound)
+                    return (
+                      <div key={sound.id} className="flex min-w-0 flex-col items-center gap-1.5">
+                        <div className="relative">
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <SoundKey
+                                letter={
+                                  visual.kind === 'fallback' ? undefined : visual.shortcutLetter
+                                }
+                                activity={activityById[sound.id]}
+                                icon={visual.kind === 'shortcut' ? undefined : visual.icon}
+                                iconColor={visual.kind === 'icon' ? sound.iconColor : undefined}
+                                className={unplayable[sound.id] ? 'opacity-50' : undefined}
+                                size="large"
+                                title={
+                                  unplayable[sound.id]
+                                    ? `${sound.name}: ${unplayable[sound.id].reason}`
+                                    : sound.name
+                                }
+                                onClick={(event) => void play(sound, event.shiftKey)}
+                                aria-label={
+                                  unplayable[sound.id]
+                                    ? `${sound.name}: ${unplayable[sound.id].reason}. Click to retry`
+                                    : `Play ${sound.name}`
+                                }
+                              />
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                              {sound.name} ·{' '}
+                              {unplayable[sound.id]?.reason ?? fileName(sound.localFilePath)}
+                            </TooltipContent>
+                          </Tooltip>
+                          {unplayable[sound.id] && (
+                            <TriangleAlert
+                              className="pointer-events-none absolute -top-1 -right-1 z-30 size-4 rounded-full bg-surface-1 text-warning"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                        <span
+                          className={`line-clamp-2 w-full break-words text-center text-[11px] leading-tight ${activityById[sound.id]?.playing ? 'text-text-primary' : 'text-text-secondary'} ${unplayable[sound.id] ? 'opacity-60' : ''}`}
+                          title={sound.name}
+                        >
+                          {sound.name}
+                        </span>
+                      </div>
+                    )
+                  })}
                 </div>
               ) : (
-                <span className="text-[12px] text-text-tertiary">No letters assigned yet</span>
+                <span className="text-[12px] text-text-tertiary">No sounds added yet</span>
               )}
             </div>
           )}

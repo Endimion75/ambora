@@ -47,18 +47,21 @@ export class YouTubeAGC {
   private currentGain = 1.0
   private onGainChange: ((gain: number) => void) | null = null
   private getVolume01: (() => number) | null = null
+  private shouldHoldGain: (() => boolean) | null = null
   private active = false
 
   async start(
     audioContext: AudioContext,
     onGainChange: (gain: number) => void,
     getVolume01: () => number,
+    shouldHoldGain?: () => boolean,
   ): Promise<void> {
     if (this.active) return
     if (!AGC_SUPPORTED) return
 
     this.onGainChange = onGainChange
     this.getVolume01 = getVolume01
+    this.shouldHoldGain = shouldHoldGain ?? null
     this.currentGain = 1.0
 
     try {
@@ -108,6 +111,7 @@ export class YouTubeAGC {
     this.onGainChange?.(1.0)
     this.onGainChange = null
     this.getVolume01 = null
+    this.shouldHoldGain = null
   }
 
   isActive(): boolean {
@@ -120,6 +124,13 @@ export class YouTubeAGC {
 
   private tick = (): void => {
     if (!this.active || !this.analyser || !this.getVolume01) return
+
+    // Hold the current loudness estimate while soundboard ducking is active so
+    // loud SFX or attenuated YouTube output cannot distort AGC gain tracking.
+    if (this.shouldHoldGain?.()) {
+      this.rafId = requestAnimationFrame(this.tick)
+      return
+    }
 
     const buffer = new Float32Array(this.analyser.fftSize)
     this.analyser.getFloatTimeDomainData(buffer)

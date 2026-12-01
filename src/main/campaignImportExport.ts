@@ -408,6 +408,18 @@ export function validateExportedCampaignStructure(
       if (!isOptionalFiniteNumber(sound.pitchVariation)) {
         return `Export payload soundboard[${si}].pitchVariation is invalid`
       }
+      if (sound.duckBackground !== undefined && typeof sound.duckBackground !== 'boolean') {
+        return `Export payload soundboard[${si}].duckBackground is invalid`
+      }
+      if (!isOptionalFiniteNumber(sound.duckMusicLevel)) {
+        return `Export payload soundboard[${si}].duckMusicLevel is invalid`
+      }
+      if (!isOptionalFiniteNumber(sound.duckAmbientLevel)) {
+        return `Export payload soundboard[${si}].duckAmbientLevel is invalid`
+      }
+      if (!isOptionalFiniteNumber(sound.duckFadeSec)) {
+        return `Export payload soundboard[${si}].duckFadeSec is invalid`
+      }
       if (!isOptionalFiniteNumber(sound.duration)) {
         return `Export payload soundboard[${si}].duration is invalid`
       }

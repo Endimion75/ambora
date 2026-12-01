@@ -11,13 +11,25 @@ import { SidebarSection } from './SidebarSection'
 interface MixerRowProps {
   label: string
   value: number
+  ducking?: boolean
   onChange: (value: number) => void
 }
 
-function MixerRow({ label, value, onChange }: MixerRowProps): React.JSX.Element {
+function MixerRow({ label, value, ducking = false, onChange }: MixerRowProps): React.JSX.Element {
   return (
-    <div className="grid grid-cols-[64px_1fr_34px] items-center gap-2">
-      <span className="text-[12px] text-text-secondary">{label}</span>
+    <div className="grid grid-cols-[72px_1fr_34px] items-center gap-2">
+      <span className="flex items-center gap-1.5 text-[12px] text-text-secondary">
+        <span>{label}</span>
+        {ducking && (
+          <span
+            className="flex size-3.5 shrink-0 items-center justify-center rounded bg-amber-400/15 text-[9px] font-bold text-amber-300"
+            aria-label={`${label} ducking active`}
+            title="Background ducking active"
+          >
+            D
+          </span>
+        )}
+      </span>
       <WheelSlider
         value={[value]}
         min={0}
@@ -43,6 +55,8 @@ export function AudioMixer(): React.JSX.Element {
     musicVolume,
     ambientVolume,
     sfxVolume,
+    isMusicDucking,
+    isAmbientDucking,
     setVolume,
     setMusicVolume,
     setAmbientVolume,
@@ -77,7 +91,7 @@ export function AudioMixer(): React.JSX.Element {
       className="border-t border-border-subtle"
       contentClassName="gap-3 px-5 pb-4"
     >
-      <div className="grid grid-cols-[64px_1fr_34px] items-center gap-2">
+      <div className="grid grid-cols-[72px_1fr_34px] items-center gap-2">
         <div className="flex items-center gap-1">
           <Button
             variant="ghost"
@@ -99,7 +113,7 @@ export function AudioMixer(): React.JSX.Element {
         />
         <span className="text-right text-[11px] tabular-nums text-text-tertiary">{volume}%</span>
       </div>
-      <div className="grid grid-cols-[64px_1fr_34px] items-center gap-2">
+      <div className="grid grid-cols-[72px_1fr_34px] items-center gap-2">
         <span className="text-[12px] text-text-secondary">Output</span>
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
@@ -115,8 +129,18 @@ export function AudioMixer(): React.JSX.Element {
           </div>
         </div>
       </div>
-      <MixerRow label="Music" value={musicVolume} onChange={setMusicVolume} />
-      <MixerRow label="Ambient" value={ambientVolume} onChange={setAmbientVolume} />
+      <MixerRow
+        label="Music"
+        value={musicVolume}
+        ducking={isMusicDucking}
+        onChange={setMusicVolume}
+      />
+      <MixerRow
+        label="Ambient"
+        value={ambientVolume}
+        ducking={isAmbientDucking}
+        onChange={setAmbientVolume}
+      />
       <MixerRow label="SFX" value={sfxVolume} onChange={setSfxVolume} />
       {hasBusTrim && (
         <Button

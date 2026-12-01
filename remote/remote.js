@@ -837,14 +837,20 @@
   function getSoundboardSounds() {
     var campaign = getActiveCampaign()
     if (!campaign || !campaign.soundboard) return []
-    return campaign.soundboard
-      .filter(function (sound) {
-        return !!sound.icon || !!sound.shortcutKey
-      })
-      .slice()
-      .sort(function (a, b) {
-        return a.order - b.order
-      })
+    return campaign.soundboard.slice().sort(function (a, b) {
+      return a.order - b.order
+    })
+  }
+
+  function soundboardPadVisual(sound) {
+    if (sound.icon && Object.prototype.hasOwnProperty.call(ICONS, sound.icon)) {
+      return icon(sound.icon, 22)
+    }
+    var shortcut = typeof sound.shortcutKey === 'string' ? sound.shortcutKey.trim() : ''
+    if (shortcut) {
+      return escapeHtml(shortcut.toLocaleUpperCase())
+    }
+    return icon('Volume2', 22)
   }
 
   function renderSoundboard() {
@@ -860,33 +866,41 @@
     dom.soundboard.hidden = false
     dom.toolSoundboard.hidden = false
     updateToolBarVisibility()
-    dom.toolSoundboard.setAttribute('aria-label', 'Open soundboard, ' + sounds.length + ' sounds')
+    dom.toolSoundboard.setAttribute(
+      'aria-label',
+      'Open soundboard, ' + sounds.length + (sounds.length === 1 ? ' sound' : ' sounds'),
+    )
     var html = ''
     for (var i = 0; i < sounds.length; i++) {
       var sound = sounds[i]
       var activity = state.soundboardRuntime[sound.id]
-      var playing = activity && activity.playing
+      var playing = !!(activity && activity.playing)
       var unavailable = sound.unavailable === true
-      var visual =
-        sound.icon && ICONS[sound.icon]
-          ? icon(sound.icon, 22)
-          : escapeHtml(String(sound.shortcutKey || '').toLocaleUpperCase())
+      var label = String(sound.name || '')
+      var visual = soundboardPadVisual(sound)
       html +=
-        '<button class="soundboard__key' +
+        '<button type="button" class="soundboard__item' +
         (playing ? ' playing' : '') +
         (unavailable ? ' unavailable' : '') +
         '" data-sound-id="' +
         escapeAttr(sound.id) +
-        '"' +
-        ' aria-label="' +
-        escapeAttr(unavailable ? 'Retry ' + sound.name : 'Play ' + sound.name) +
+        '" aria-label="' +
+        escapeAttr(unavailable ? 'Retry ' + label : 'Play ' + label) +
         '" title="' +
-        escapeAttr(unavailable ? sound.name + ' — audio unavailable, tap to retry' : sound.name) +
+        escapeAttr(unavailable ? label + ' — audio unavailable, tap to retry' : label) +
         '" style="--sound-color:' +
         safeColor(sound.iconColor || SAFE_FALLBACK_COLOR) +
         '">' +
+        '<span class="soundboard__key' +
+        (playing ? ' playing' : '') +
+        (unavailable ? ' unavailable' : '') +
+        '">' +
         visual +
         soundboardProgress(activity) +
+        '</span>' +
+        '<span class="soundboard__name" aria-hidden="true">' +
+        escapeHtml(label) +
+        '</span>' +
         '</button>'
     }
     dom.soundboardList.innerHTML = html
@@ -924,10 +938,14 @@
   }
 
   function renderSoundboardActivity(soundId) {
-    var key = dom.soundboardList.querySelector('[data-sound-id="' + CSS.escape(soundId) + '"]')
-    if (!key) return
+    var item = dom.soundboardList.querySelector('[data-sound-id="' + CSS.escape(soundId) + '"]')
+    if (!item) return
+    var key = item.querySelector('.soundboard__key')
     var activity = state.soundboardRuntime[soundId]
-    key.classList.toggle('playing', !!(activity && activity.playing))
+    var playing = !!(activity && activity.playing)
+    item.classList.toggle('playing', playing)
+    if (!key) return
+    key.classList.toggle('playing', playing)
     var oldIndicator = key.querySelector('.soundboard__indicator')
     if (oldIndicator) oldIndicator.parentNode.removeChild(oldIndicator)
     var progressHtml = soundboardProgress(activity)
@@ -1388,16 +1406,19 @@
       send({ type: 'trigger-layer', payload: { layerId: layerId } })
     })
 
-    // Campaign soundboard — one compact row of icon/letter circles.
+    // Campaign soundboard — responsive grid of labelled pads.
     dom.soundboardList.addEventListener('click', function (e) {
-      var key = e.target.closest('.soundboard__key')
-      if (!key) return
-      var soundId = key.getAttribute('data-sound-id')
+      var item = e.target.closest('.soundboard__item')
+      if (!item) return
+      var soundId = item.getAttribute('data-sound-id')
       if (!soundId) return
 
-      key.classList.add('firing')
+      var key = item.querySelector('.soundboard__key')
+      item.classList.add('firing')
+      if (key) key.classList.add('firing')
       setTimeout(function () {
-        key.classList.remove('firing')
+        item.classList.remove('firing')
+        if (key) key.classList.remove('firing')
       }, 220)
       if (navigator.vibrate) navigator.vibrate(30)
       send({ type: 'trigger-soundboard', payload: { soundId: soundId } })

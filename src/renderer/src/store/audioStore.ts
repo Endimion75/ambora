@@ -21,6 +21,10 @@ interface AudioStore {
   ambientVolume: number
   /** Device-local mixer bus multiplier for soundboard SFX (0-100, never stored in campaigns.json). */
   sfxVolume: number
+  /** Ephemeral indicator: true while music is attenuated by soundboard ducking (including release ramp). */
+  isMusicDucking: boolean
+  /** Ephemeral indicator: true while ambient is attenuated by soundboard ducking (including release ramp). */
+  isAmbientDucking: boolean
   activeClimateId: string | null
   activeTrackId: string | null
   previousActiveClimateId: string | null
@@ -45,6 +49,7 @@ interface AudioStore {
   setMusicVolume: (volume: number) => void
   setAmbientVolume: (volume: number) => void
   setSfxVolume: (volume: number) => void
+  setBackgroundDucking: (music: boolean, ambient: boolean) => void
   resetMixerVolumes: () => void
   setActiveClimateId: (id: string | null) => void
   setActiveTrackId: (id: string | null) => void
@@ -100,6 +105,8 @@ export const useAudioStore = create<AudioStore>((set) => ({
   musicVolume: storedVolume('ambora:mixer-music', 100),
   ambientVolume: storedVolume('ambora:mixer-ambient', 100),
   sfxVolume: storedVolume('ambora:mixer-sfx', 100),
+  isMusicDucking: false,
+  isAmbientDucking: false,
   activeClimateId: null,
   activeTrackId: null,
   previousActiveClimateId: null,
@@ -118,6 +125,12 @@ export const useAudioStore = create<AudioStore>((set) => ({
   setAmbientVolume: (ambientVolume) =>
     set({ ambientVolume: persistVolume('ambora:mixer-ambient', ambientVolume) }),
   setSfxVolume: (sfxVolume) => set({ sfxVolume: persistVolume('ambora:mixer-sfx', sfxVolume) }),
+  setBackgroundDucking: (isMusicDucking, isAmbientDucking) =>
+    set((state) =>
+      state.isMusicDucking === isMusicDucking && state.isAmbientDucking === isAmbientDucking
+        ? state
+        : { isMusicDucking, isAmbientDucking },
+    ),
   resetMixerVolumes: () =>
     set({
       musicVolume: persistVolume('ambora:mixer-music', 100),

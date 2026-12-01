@@ -20,6 +20,121 @@ let ambientMeter: AnalyserNode | null = null
 let leftMeter: AnalyserNode | null = null
 let rightMeter: AnalyserNode | null = null
 
+interface DuckRampState {
+  startValue: number
+  targetValue: number
+  currentValue: number
+  startTimeMs: number
+  durationMs: number
+}
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+function createInitialRamp(): DuckRampState {
+  return {
+    startValue: 1,
+    targetValue: 1,
+    currentValue: 1,
+    startTimeMs: 0,
+    durationMs: 0,
+  }
+}
+
+let musicDuckRamp: DuckRampState = createInitialRamp()
+let ambientDuckRamp: DuckRampState = createInitialRamp()
+let musicDuckRafId: number | null = null
+let musicDuckTimerId: ReturnType<typeof setTimeout> | null = null
+const musicDuckListeners = new Set<(multiplier: number) => void>()
+
+function clampMultiplier(value: number): number {
+  if (!Number.isFinite(value)) return 1
+  return Math.max(0, Math.min(1, value))
+}
+
+function evaluateRamp(ramp: DuckRampState, timestampMs: number): number {
+  if (ramp.durationMs <= 0) return ramp.targetValue
+  const elapsed = Math.max(0, timestampMs - ramp.startTimeMs)
+  const progress = Math.min(1, elapsed / ramp.durationMs)
+  return ramp.startValue + (ramp.targetValue - ramp.startValue) * progress
+}
+
+function remainingRampSec(ramp: DuckRampState, timestampMs: number): number {
+  if (ramp.durationMs <= 0) return 0
+  const remainingMs = ramp.durationMs - Math.max(0, timestampMs - ramp.startTimeMs)
+  return remainingMs > 0 ? remainingMs / 1000 : 0
+}
+
+function cancelMusicDuckTicker(): void {
+  if (musicDuckRafId !== null) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(musicDuckRafId)
+    musicDuckRafId = null
+  }
+  if (musicDuckTimerId !== null) {
+    clearTimeout(musicDuckTimerId)
+    musicDuckTimerId = null
+  }
+}
+
+function notifyMusicDuckListeners(multiplier: number): void {
+  for (const listener of musicDuckListeners) {
+    listener(multiplier)
+  }
+}
+
+function scheduleMusicDuckTick(): void {
+  const step = (): void => {
+    musicDuckRafId = null
+    musicDuckTimerId = null
+    const timestamp = nowMs()
+    const value = evaluateRamp(musicDuckRamp, timestamp)
+    musicDuckRamp.currentValue = value
+    notifyMusicDuckListeners(value)
+    if (remainingRampSec(musicDuckRamp, timestamp) > 0) {
+      scheduleMusicDuckTick()
+    } else {
+      musicDuckRamp.startValue = musicDuckRamp.targetValue
+      musicDuckRamp.currentValue = musicDuckRamp.targetValue
+      musicDuckRamp.durationMs = 0
+    }
+  }
+
+  if (typeof requestAnimationFrame === 'function') {
+    musicDuckRafId = requestAnimationFrame(step)
+  } else {
+    musicDuckTimerId = setTimeout(step, 16)
+  }
+}
+
+function rampGain(bus: GainNode, target: number, now: number, duration: number): void {
+  const current = bus.gain.value
+  bus.gain.cancelScheduledValues(now)
+  if (duration <= 0) {
+    bus.gain.setValueAtTime(target, now)
+  } else {
+    bus.gain.setValueAtTime(current, now)
+    bus.gain.linearRampToValueAtTime(target, now + duration)
+  }
+}
+
+function syncNewBusToDuckRamp(
+  bus: GainNode,
+  ramp: DuckRampState,
+  audioContext: AudioContext,
+): void {
+  const timestamp = nowMs()
+  const current = evaluateRamp(ramp, timestamp)
+  const remainingSec = remainingRampSec(ramp, timestamp)
+  bus.gain.value = current
+  if (remainingSec > 0) {
+    const now = audioContext.currentTime
+    bus.gain.cancelScheduledValues(now)
+    bus.gain.setValueAtTime(current, now)
+    bus.gain.linearRampToValueAtTime(ramp.targetValue, now + remainingSec)
+  }
+}
+
 export function getAudioContext(): AudioContext {
   if (!ctx || ctx.state === 'closed') {
     ctx = new AudioContext()
@@ -62,7 +177,7 @@ export function getAudioOutputNode(): AudioNode {
 function createMeteredBus(kind: 'music' | 'ambient'): GainNode {
   const audioContext = getAudioContext()
   const bus = audioContext.createGain()
-  bus.gain.value = 1
+  syncNewBusToDuckRamp(bus, kind === 'music' ? musicDuckRamp : ambientDuckRamp, audioContext)
   bus.connect(getAudioOutputNode())
   if (typeof audioContext.createAnalyser === 'function') {
     const meter = audioContext.createAnalyser()
@@ -75,16 +190,135 @@ function createMeteredBus(kind: 'music' | 'ambient'): GainNode {
   return bus
 }
 
-/** Music post-mixer output bus with dedicated peak analyser. */
+/** Music post-mixer output bus with dedicated peak analyser and independent ducking. */
 export function getMusicOutputNode(): GainNode {
   if (!musicOutput) musicOutput = createMeteredBus('music')
   return musicOutput
 }
 
-/** Ambient post-mixer output bus with dedicated peak analyser. */
+/** Ambient post-mixer output bus with dedicated peak analyser and independent ducking. */
 export function getAmbientOutputNode(): GainNode {
   if (!ambientOutput) ambientOutput = createMeteredBus('ambient')
   return ambientOutput
+}
+
+/**
+ * Smoothly set independent background ducking multipliers (0-1) for music and
+ * ambient buses. A multiplier of 1 restores normal level; 0 silences the bus.
+ * Drives both Web Audio output buses and non-Web-Audio subscribers (YouTube).
+ */
+export function setBackgroundDuck(
+  musicMultiplier: number,
+  ambientMultiplier: number,
+  fadeSec: number,
+): void {
+  const audioContext = getAudioContext()
+  const now = audioContext.currentTime
+  const timestamp = nowMs()
+  const duration = Math.max(0, Number.isFinite(fadeSec) ? fadeSec : 0)
+  const nextMusic = clampMultiplier(musicMultiplier)
+  const nextAmbient = clampMultiplier(ambientMultiplier)
+
+  const musicBus = getMusicOutputNode()
+  const ambientBus = getAmbientOutputNode()
+
+  const currentMusic = evaluateRamp(musicDuckRamp, timestamp)
+  const musicTargetChanged =
+    Math.abs(nextMusic - musicDuckRamp.targetValue) > 1e-6 ||
+    (duration === 0 && Math.abs(nextMusic - currentMusic) > 1e-6)
+
+  if (musicTargetChanged) {
+    rampGain(musicBus, nextMusic, now, duration)
+    cancelMusicDuckTicker()
+    if (duration <= 0 || Math.abs(currentMusic - nextMusic) <= 1e-6) {
+      musicDuckRamp = {
+        startValue: nextMusic,
+        targetValue: nextMusic,
+        currentValue: nextMusic,
+        startTimeMs: timestamp,
+        durationMs: 0,
+      }
+      notifyMusicDuckListeners(nextMusic)
+    } else {
+      musicDuckRamp = {
+        startValue: currentMusic,
+        targetValue: nextMusic,
+        currentValue: currentMusic,
+        startTimeMs: timestamp,
+        durationMs: duration * 1000,
+      }
+      notifyMusicDuckListeners(currentMusic)
+      scheduleMusicDuckTick()
+    }
+  }
+
+  const currentAmbient = evaluateRamp(ambientDuckRamp, timestamp)
+  const ambientTargetChanged =
+    Math.abs(nextAmbient - ambientDuckRamp.targetValue) > 1e-6 ||
+    (duration === 0 && Math.abs(nextAmbient - currentAmbient) > 1e-6)
+
+  if (ambientTargetChanged) {
+    rampGain(ambientBus, nextAmbient, now, duration)
+    ambientDuckRamp =
+      duration <= 0 || Math.abs(currentAmbient - nextAmbient) <= 1e-6
+        ? {
+            startValue: nextAmbient,
+            targetValue: nextAmbient,
+            currentValue: nextAmbient,
+            startTimeMs: timestamp,
+            durationMs: 0,
+          }
+        : {
+            startValue: currentAmbient,
+            targetValue: nextAmbient,
+            currentValue: currentAmbient,
+            startTimeMs: timestamp,
+            durationMs: duration * 1000,
+          }
+  }
+}
+
+/** Immediately cancel ducking ramps and restore both background buses to 1.0 without creating a context. */
+export function resetBackgroundDuck(): void {
+  cancelMusicDuckTicker()
+  const wasDucked =
+    musicDuckRamp.targetValue < 1 ||
+    musicDuckRamp.currentValue < 1 ||
+    ambientDuckRamp.targetValue < 1 ||
+    ambientDuckRamp.currentValue < 1
+  musicDuckRamp = createInitialRamp()
+  ambientDuckRamp = createInitialRamp()
+
+  if (wasDucked && ctx && ctx.state !== 'closed') {
+    const now = ctx.currentTime
+    if (musicOutput) rampGain(musicOutput, 1, now, 0)
+    if (ambientOutput) rampGain(ambientOutput, 1, now, 0)
+  }
+
+  if (wasDucked) {
+    notifyMusicDuckListeners(1)
+  }
+}
+
+/** Current interpolated music ducking multiplier (0-1) for non-Web-Audio players (YouTube). */
+export function getMusicDuckMultiplier(): number {
+  const timestamp = nowMs()
+  const value = evaluateRamp(musicDuckRamp, timestamp)
+  musicDuckRamp.currentValue = value
+  return value
+}
+
+/** True while music ducking is targeting < 100% or still ramping back to 100%. */
+export function isMusicDuckingActive(): boolean {
+  return musicDuckRamp.targetValue < 1 || getMusicDuckMultiplier() < 1
+}
+
+/** Subscribe to live music ducking multiplier updates (used by AudioEngine for YouTube tracks). */
+export function subscribeMusicDuckMultiplier(listener: (multiplier: number) => void): () => void {
+  musicDuckListeners.add(listener)
+  return () => {
+    musicDuckListeners.delete(listener)
+  }
 }
 
 export function getBusMeterAnalysers(): {
@@ -107,6 +341,13 @@ export function peekAudioContext(): AudioContext | null {
 }
 
 export function closeAudioContext(): void {
+  cancelMusicDuckTicker()
+  const hadMusicDuck = musicDuckRamp.targetValue < 1 || musicDuckRamp.currentValue < 1
+  musicDuckRamp = createInitialRamp()
+  ambientDuckRamp = createInitialRamp()
+  if (hadMusicDuck) {
+    notifyMusicDuckListeners(1)
+  }
   musicOutput?.disconnect()
   ambientOutput?.disconnect()
   musicMeter?.disconnect()

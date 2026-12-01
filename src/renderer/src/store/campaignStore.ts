@@ -28,6 +28,11 @@ import {
   mergeLayerPresetSettings,
   validateAmbientPresetName,
 } from '../../../shared/ambientPresets'
+import {
+  SOUNDBOARD_DUCKING_DEFAULTS,
+  clampDuckFadeSec,
+  clampDuckLevel,
+} from '../../../shared/soundboardDucking'
 
 export type SaveAmbientPresetResult =
   | { ok: true; preset: AmbientPreset; updated: boolean }
@@ -150,7 +155,17 @@ interface CampaignStore {
     updates: Partial<
       Pick<
         SoundboardSound,
-        'name' | 'volume' | 'shortcutKey' | 'icon' | 'iconColor' | 'playbackMode' | 'pitchVariation'
+        | 'name'
+        | 'volume'
+        | 'shortcutKey'
+        | 'icon'
+        | 'iconColor'
+        | 'playbackMode'
+        | 'pitchVariation'
+        | 'duckBackground'
+        | 'duckMusicLevel'
+        | 'duckAmbientLevel'
+        | 'duckFadeSec'
       >
     >,
   ) => void
@@ -254,16 +269,36 @@ function normalizePresetLayers(
   return normalized
 }
 
-function normalizePitchVariation(campaign: Campaign): Campaign {
+function normalizeSoundboardSound(sound: SoundboardSound): SoundboardSound {
+  const legacy = sound as SoundboardSound & { duckLevel?: number }
+  const next: SoundboardSound = { ...sound }
+  if (next.pitchVariation !== undefined) {
+    next.pitchVariation = clampPitchVariation(next.pitchVariation)
+  }
+  if (next.duckMusicLevel !== undefined || legacy.duckLevel !== undefined) {
+    next.duckMusicLevel = clampDuckLevel(
+      next.duckMusicLevel ?? legacy.duckLevel,
+      SOUNDBOARD_DUCKING_DEFAULTS.musicLevel,
+    )
+  }
+  if (next.duckAmbientLevel !== undefined || legacy.duckLevel !== undefined) {
+    next.duckAmbientLevel = clampDuckLevel(
+      next.duckAmbientLevel ?? legacy.duckLevel,
+      SOUNDBOARD_DUCKING_DEFAULTS.ambientLevel,
+    )
+  }
+  if (next.duckFadeSec !== undefined) {
+    next.duckFadeSec = clampDuckFadeSec(next.duckFadeSec, SOUNDBOARD_DUCKING_DEFAULTS.fadeSec)
+  }
+  return next
+}
+
+function normalizeCampaign(campaign: Campaign): Campaign {
   return {
     ...campaign,
     ...(campaign.soundboard
       ? {
-          soundboard: campaign.soundboard.map((sound) =>
-            sound.pitchVariation === undefined
-              ? sound
-              : { ...sound, pitchVariation: clampPitchVariation(sound.pitchVariation) },
-          ),
+          soundboard: campaign.soundboard.map(normalizeSoundboardSound),
         }
       : {}),
     climates: campaign.climates.map((climate) => ({
@@ -344,14 +379,14 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
 
   loadCampaigns: async () => {
     const result = await window.api.getCampaigns()
-    const campaigns = result.campaigns.map(normalizePitchVariation)
+    const campaigns = result.campaigns.map(normalizeCampaign)
     useAmbientPresetStore.getState().resetAll()
     set({ campaigns, isLoaded: true })
     return { ...result, campaigns }
   },
 
   importCampaign: async (campaign) => {
-    const normalized = normalizePitchVariation(campaign)
+    const normalized = normalizeCampaign(campaign)
     const nextCampaigns = [...get().campaigns, normalized]
     const validation = validateCampaignsForPersistence(nextCampaigns)
     if (!validation.ok) {
@@ -1043,10 +1078,28 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   updateSoundboardSound: (campaignId, soundId, updates) => {
-    const safeUpdates =
-      updates.pitchVariation === undefined
-        ? updates
-        : { ...updates, pitchVariation: clampPitchVariation(updates.pitchVariation) }
+    const safeUpdates = { ...updates }
+    if (updates.pitchVariation !== undefined) {
+      safeUpdates.pitchVariation = clampPitchVariation(updates.pitchVariation)
+    }
+    if (updates.duckMusicLevel !== undefined) {
+      safeUpdates.duckMusicLevel = clampDuckLevel(
+        updates.duckMusicLevel,
+        SOUNDBOARD_DUCKING_DEFAULTS.musicLevel,
+      )
+    }
+    if (updates.duckAmbientLevel !== undefined) {
+      safeUpdates.duckAmbientLevel = clampDuckLevel(
+        updates.duckAmbientLevel,
+        SOUNDBOARD_DUCKING_DEFAULTS.ambientLevel,
+      )
+    }
+    if (updates.duckFadeSec !== undefined) {
+      safeUpdates.duckFadeSec = clampDuckFadeSec(
+        updates.duckFadeSec,
+        SOUNDBOARD_DUCKING_DEFAULTS.fadeSec,
+      )
+    }
     const campaigns = get().campaigns.map((c) =>
       c.id === campaignId
         ? {

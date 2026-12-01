@@ -4,7 +4,7 @@ import type { SoundboardActivity } from '@/audio/SoundboardEngine'
 import { cn } from '@/lib/utils'
 
 interface SoundKeyProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
-  letter: string
+  letter?: string
   activity?: SoundboardActivity
   icon?: LucideIcon
   iconColor?: string
@@ -96,9 +96,11 @@ export function SoundKey({
       {Icon ? (
         <>
           <Icon className="relative z-10 size-5" style={{ color: iconColor }} aria-hidden="true" />
-          <span className="absolute -top-1 -left-1 z-20 min-w-4 rounded-full border border-border bg-surface-3 px-1 text-[9px] leading-[14px] font-bold text-text-primary">
-            {letter}
-          </span>
+          {letter && (
+            <span className="absolute -top-1 -left-1 z-20 min-w-4 rounded-full border border-border bg-surface-3 px-1 text-[9px] leading-[14px] font-bold text-text-primary">
+              {letter}
+            </span>
+          )}
         </>
       ) : (
         <span className="relative z-10">{letter}</span>

@@ -14,13 +14,14 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                                                                      |
-| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                           |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                         |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                           |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                           |
-| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied) |
+| ID  | Feature                                                    | Priority | Status                                                                                         |
+| --- | ---------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                              |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                            |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                              |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                              |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)    |
+| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`dev/soundboard-ducking`, pending remote usability check) |
 
 ## Deferred functionality
 
@@ -28,7 +29,6 @@ Deferral does not mean rejection.
 | --- | ----------------------------------------- | -------- | ------------------------------------------------------- |
 | F01 | Live individual ambient layer volume      | Medium   | Deferred in favour of named ambience presets (Task 005) |
 | F02 | Live interval and probability adjustments | Medium   | Deferred in favour of named ambience presets (Task 005) |
-| F05 | Soundboard background ducking             | High     | Elettrico mixer branch, a95054d                         |
 | F08 | Music playlist play-once mode             | Medium   | Elettrico mixer branch, a95054d                         |
 | F09 | Custom Collect Media destination          | Medium   | Elettrico mixer branch                                  |
 | F10 | Campaign search and keyboard shortcut     | Medium   | Elettrico mixer branch, d957bda                         |
@@ -67,8 +67,20 @@ Implemented in Task 007 (`dev/campaign-backup`) via three related workflows:
 
 ### F05 - Background ducking
 
-Temporarily lower music and/or ambient volume when soundboard
-effects play, with configurable attenuation and fade duration.
+Implemented in Task 008-A (`dev/soundboard-ducking`, adapted from Elettrico's
+`elettrico/feature/general-controls-and-mixer`, commit `a95054d`): individual
+soundboard sounds support optional background ducking (`duckBackground`,
+`duckMusicLevel`, `duckAmbientLevel`, `duckFadeSec`) with progressive
+disclosure in the soundboard editor and subtle per-bus Live mixer / Active
+Sounds indicators. Attenuates local music, YouTube music (preserving Windows
+`YouTubeAGC`), and ambient layers independently via multiplicative bus ramps
+without overwriting mixer or climate levels, honours strongest-wins overlaps
+per bus, restores cleanly on completion/stop/failure/cleanup, and persists
+across restarts, `.ambora` config exports (with or without local paths), and
+portable `.ambora.zip` archives. Follow-up Task 008-A-R1 removed the
+pre-existing icon/shortcut visibility filter in both the phone remote and the
+desktop compact soundboard pad view, adding icon → shortcut → generic audio
+icon fallback rendering and compact sound names beneath every pad.
 
 ### F06/F07 - Sequential ambient playback
 

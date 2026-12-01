@@ -1,3 +1,5 @@
+import { SOUNDBOARD_DUCKING_DEFAULTS } from '../../../shared/soundboardDucking'
+
 export const CLIMATE_COLORS = [
   { name: 'Crimson', hex: '#DC3545' },
   { name: 'Ember', hex: '#E8652B' },
@@ -66,6 +68,11 @@ export const AMBIENT_DEFAULTS = {
 export const SOUNDBOARD_DEFAULTS = {
   volume: 70,
   pitchVariation: 0,
+  duckMusicLevel: SOUNDBOARD_DUCKING_DEFAULTS.musicLevel,
+  duckAmbientLevel: SOUNDBOARD_DUCKING_DEFAULTS.ambientLevel,
+  duckFadeSec: SOUNDBOARD_DUCKING_DEFAULTS.fadeSec,
+  minDuckFadeSec: SOUNDBOARD_DUCKING_DEFAULTS.minFadeSec,
+  maxDuckFadeSec: SOUNDBOARD_DUCKING_DEFAULTS.maxFadeSec,
 } as const
 
 export const SOUNDBOARD_ICONS = [
