@@ -35,7 +35,7 @@ export interface CollectMediaFsOps {
   stat: typeof stat
 }
 
-const DEFAULT_FS_OPS: CollectMediaFsOps = {
+export const DEFAULT_FS_OPS: CollectMediaFsOps = {
   lstat,
   mkdir,
   open,
@@ -150,7 +150,7 @@ function rawMediaReferences(
   ]
 }
 
-function isInside(parent: string, candidate: string): boolean {
+export function isInside(parent: string, candidate: string): boolean {
   const normalizedParent =
     process.platform === 'win32' ? resolve(parent).toLowerCase() : resolve(parent)
   const normalizedCandidate =
@@ -165,7 +165,7 @@ function numberedName(fileName: string, index: number): string {
   return `${stem}-${index}${extension}`
 }
 
-function failureReason(error: unknown): string {
+export function failureReason(error: unknown): string {
   const code = (error as NodeJS.ErrnoException)?.code
   switch (code) {
     case 'ENOENT':
@@ -192,7 +192,7 @@ function failureReason(error: unknown): string {
  * Returns `{ lexicalPath, realPath }` when the chain exists and is verified,
  * or `null` when `ensure` is false and a segment does not yet exist.
  */
-async function verifyManagedDirectoryChain(
+export async function verifyManagedDirectoryChain(
   rootDir: string,
   segments: string[],
   ensure: boolean,

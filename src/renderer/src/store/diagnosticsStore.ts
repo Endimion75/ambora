@@ -26,6 +26,8 @@ interface DiagnosticsStore {
   hasProbed: (trackId: string) => boolean
   // Drop all diagnostics for a track (e.g. when it's removed from a climate).
   forgetTrack: (trackId: string) => void
+  // Batch-drop diagnostics for multiple assets (e.g. after relocating a media library).
+  forgetTracks: (trackIds: Iterable<string>) => void
   clearAll: () => void
 }
 
@@ -62,6 +64,23 @@ export const useDiagnosticsStore = create<DiagnosticsStore>((set, get) => ({
       const unplayable = { ...state.unplayable }
       delete unplayable[trackId]
       return { probed, unplayable }
+    }),
+
+  forgetTracks: (trackIds) =>
+    set((state) => {
+      const ids = Array.from(trackIds)
+      if (ids.length === 0) return state
+      const probed = new Set(state.probed)
+      const unplayable = { ...state.unplayable }
+      let unplayableChanged = false
+      for (const id of ids) {
+        probed.delete(id)
+        if (id in unplayable) {
+          delete unplayable[id]
+          unplayableChanged = true
+        }
+      }
+      return unplayableChanged ? { probed, unplayable } : { probed }
     }),
 
   clearAll: () => set({ unplayable: {}, probed: new Set() }),

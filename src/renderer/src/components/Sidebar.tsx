@@ -42,14 +42,26 @@ import { useCampaignStore } from '@/store/campaignStore'
 import { useInlineEdit } from '@/hooks/useInlineEdit'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
-import { serializeCampaignForExport, deserializeCampaignFromImport } from '@/lib/campaignExport'
-import type { Campaign, CollectCampaignMediaResult, CollectMediaProgress } from '@/lib/types'
+import {
+  collectCampaignLocalPaths,
+  deserializeCampaignFromImport,
+  validateCampaignImportAgainstLibrary,
+} from '@/lib/campaignExport'
+import type {
+  ArchiveImportSummary,
+  Campaign,
+  CampaignArchiveProgress,
+  CollectCampaignMediaResult,
+  CollectMediaProgress,
+} from '@/lib/types'
 import { AmboraLogo } from './AmboraLogo'
 import { QRCodePanel } from './QRCodePanel'
 import { UpdateNotice } from './UpdateNotice'
 import { SidebarSection } from './SidebarSection'
 import { AudioMixer } from './AudioMixer'
 import { ActiveSounds } from './ActiveSounds'
+import { ExportCampaignDialog } from './ExportCampaignDialog'
+import { RelocateMediaDialog } from './RelocateMediaDialog'
 import { useAudioEngine } from '@/hooks/useAudioEngine'
 
 function CampaignItem({
@@ -64,6 +76,8 @@ function CampaignItem({
   const { id, name } = campaign
   const { updateCampaign, deleteCampaign, collectCampaignMedia } = useCampaignStore()
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [relocateOpen, setRelocateOpen] = useState(false)
   const [collectOpen, setCollectOpen] = useState(false)
   const [collecting, setCollecting] = useState(false)
   const [collectResult, setCollectResult] = useState<CollectCampaignMediaResult | null>(null)
@@ -91,18 +105,6 @@ function CampaignItem({
     value: name,
     onSave: (newName) => updateCampaign(id, { name: newName }),
   })
-
-  async function handleExport(): Promise<void> {
-    try {
-      const appVersion = await window.api.getAppVersion()
-      const json = serializeCampaignForExport(campaign, appVersion)
-      const suggestedName = `${campaign.name.replace(/[^a-zA-Z0-9 _-]/g, '')}.ambora`
-      const saved = await window.api.exportCampaign(json, suggestedName)
-      if (saved) toast.success('Campaign exported')
-    } catch {
-      toast.error('Failed to export campaign')
-    }
-  }
 
   function handleDelete(): void {
     deleteCampaign(id)
@@ -168,7 +170,10 @@ function CampaignItem({
           <DropdownMenuContent align="end" side="right">
             <DropdownMenuItem onClick={startRenameEditing}>Rename</DropdownMenuItem>
             <DropdownMenuItem onClick={openCollectDialog}>Collect Media</DropdownMenuItem>
-            <DropdownMenuItem onClick={handleExport}>Export</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setRelocateOpen(true)}>
+              Relocate media library
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setExportOpen(true)}>Export</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
               Delete
@@ -176,6 +181,10 @@ function CampaignItem({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+
+      <ExportCampaignDialog campaign={campaign} open={exportOpen} onOpenChange={setExportOpen} />
+
+      <RelocateMediaDialog campaign={campaign} open={relocateOpen} onOpenChange={setRelocateOpen} />
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
@@ -391,10 +400,31 @@ export function Sidebar(): React.JSX.Element {
   const [phoneOpen, setPhoneOpen] = useState(true)
   const [newName, setNewName] = useState('')
   const [newDescription, setNewDescription] = useState('')
-  const [importPreview, setImportPreview] = useState<{
-    campaign: Campaign
-    warnings: string[]
-  } | null>(null)
+  type ImportPreviewState =
+    | {
+        kind: 'config'
+        campaign: Campaign
+        warnings: string[]
+        preservedFoundCount: number
+        missingPreservedPaths: Array<{ path: string; reason: string }>
+      }
+    | {
+        kind: 'archive'
+        importToken: string
+        campaign: Campaign
+        summary: ArchiveImportSummary
+        warnings: string[]
+      }
+
+  const [importPreview, setImportPreview] = useState<ImportPreviewState | null>(null)
+  const [importingArchive, setImportingArchive] = useState(false)
+  const [archiveImportProgress, setArchiveImportProgress] = useState<CampaignArchiveProgress>({
+    phase: 'extracting',
+    completedFiles: 0,
+    totalFiles: 0,
+    completedBytes: 0,
+    totalBytes: 0,
+  })
 
   function selectMode(nextMode: 'campaigns' | 'live'): void {
     setMode(nextMode)
@@ -419,29 +449,127 @@ export function Sidebar(): React.JSX.Element {
 
   async function handleImportFile(): Promise<void> {
     try {
-      const raw = await window.api.importCampaign()
-      if (!raw) return
-      const result = deserializeCampaignFromImport(raw, campaigns)
+      const inspected = await window.api.inspectCampaignImport()
+      if (!inspected) return
+
+      if (inspected.kind === 'archive') {
+        const aggregateCheck = validateCampaignImportAgainstLibrary(
+          campaigns,
+          inspected.previewCampaign,
+        )
+        if (!aggregateCheck.ok) {
+          toast.error(aggregateCheck.error)
+          return
+        }
+        setImportPreview({
+          kind: 'archive',
+          importToken: inspected.importToken,
+          campaign: inspected.previewCampaign,
+          summary: inspected.summary,
+          warnings: inspected.warnings,
+        })
+        return
+      }
+
+      const result = deserializeCampaignFromImport(inspected.rawJson, campaigns)
       if (!result.success) {
         toast.error(result.error)
         return
       }
-      setImportPreview({ campaign: result.campaign, warnings: result.warnings })
-    } catch {
-      toast.error('Failed to read import file')
+
+      const localPaths = collectCampaignLocalPaths(result.campaign)
+      let preservedFoundCount = 0
+      const missingPreservedPaths: Array<{ path: string; reason: string }> = []
+      if (localPaths.length > 0) {
+        const statuses = await window.api.checkAudioPaths(localPaths)
+        for (const filePath of localPaths) {
+          const status = statuses[filePath]
+          if (status?.exists) {
+            preservedFoundCount += 1
+          } else {
+            missingPreservedPaths.push({
+              path: filePath,
+              reason: status?.reason ?? 'File not found',
+            })
+          }
+        }
+      }
+
+      const warnings = [...result.warnings]
+      if (missingPreservedPaths.length > 0) {
+        warnings.push(
+          `${String(missingPreservedPaths.length)} preserved local audio file${missingPreservedPaths.length === 1 ? '' : 's'} could not be found on this machine. Their saved paths will be kept so you can relocate them later.`,
+        )
+      }
+
+      setImportPreview({
+        kind: 'config',
+        campaign: result.campaign,
+        warnings,
+        preservedFoundCount,
+        missingPreservedPaths,
+      })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to read import file')
     }
   }
 
-  function handleConfirmImport(): void {
-    if (!importPreview) return
-    const imported = importCampaign(importPreview.campaign)
-    if (!imported.ok) {
+  async function handleConfirmImport(): Promise<void> {
+    if (!importPreview || importingArchive) return
+
+    if (importPreview.kind === 'config') {
+      const imported = importCampaign(importPreview.campaign)
+      if (!imported.ok) {
+        setImportPreview(null)
+        return
+      }
+      setActiveCampaign(importPreview.campaign.id)
+      toast.success(`Imported "${importPreview.campaign.name}"`)
       setImportPreview(null)
       return
     }
-    setActiveCampaign(importPreview.campaign.id)
-    toast.success(`Imported "${importPreview.campaign.name}"`)
-    setImportPreview(null)
+
+    setImportingArchive(true)
+    setArchiveImportProgress({
+      phase: 'extracting',
+      completedFiles: 0,
+      totalFiles: importPreview.summary.assetCount,
+      completedBytes: 0,
+      totalBytes: importPreview.summary.totalAssetBytes,
+    })
+
+    try {
+      const result = await window.api.importCampaignArchive(
+        importPreview.importToken,
+        setArchiveImportProgress,
+      )
+      if (!result.ok || !result.campaign) {
+        toast.error(result.error ?? 'Failed to restore campaign backup')
+        setImportPreview(null)
+        return
+      }
+      const imported = importCampaign(result.campaign)
+      if (!imported.ok) {
+        setImportPreview(null)
+        return
+      }
+      setActiveCampaign(result.campaign.id)
+      if (result.complete === false) {
+        toast.warning(
+          `Imported "${result.campaign.name}" from an incomplete backup (${String(result.restoredAssets)} audio asset${result.restoredAssets === 1 ? '' : 's'} restored)`,
+        )
+      } else {
+        toast.success(
+          `Imported "${result.campaign.name}" (${String(result.restoredAssets)} audio asset${result.restoredAssets === 1 ? '' : 's'} restored)`,
+        )
+      }
+      setImportPreview(null)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to restore campaign backup')
+      setImportPreview(null)
+    } finally {
+      setImportingArchive(false)
+    }
   }
 
   return (
@@ -600,63 +728,173 @@ export function Sidebar(): React.JSX.Element {
 
       <Dialog
         open={importPreview !== null}
-        onOpenChange={(open) => !open && setImportPreview(null)}
+        onOpenChange={(open) => {
+          if (!open && !importingArchive) setImportPreview(null)
+        }}
       >
-        <DialogContent className="max-w-[400px]">
+        <DialogContent className="max-w-[460px]" showCloseButton={!importingArchive}>
           <DialogHeader>
-            <DialogTitle>Import Campaign</DialogTitle>
-            <DialogDescription>Review the campaign before importing.</DialogDescription>
+            <DialogTitle>
+              {importingArchive
+                ? 'Restoring Campaign Backup'
+                : importPreview?.kind === 'archive'
+                  ? 'Import Complete Campaign'
+                  : 'Import Campaign'}
+            </DialogTitle>
+            <DialogDescription>
+              {importingArchive
+                ? 'Extracting bundled audio files into Ambora managed storage.'
+                : importPreview?.kind === 'archive'
+                  ? 'Review this portable backup before restoring it as a new independent campaign.'
+                  : 'Review the campaign before importing.'}
+            </DialogDescription>
           </DialogHeader>
-          {importPreview && (
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-col gap-1">
-                <p className="text-[14px] font-medium text-text-primary">
-                  {importPreview.campaign.name}
-                </p>
-                {importPreview.campaign.description && (
-                  <p className="text-[13px] text-text-secondary">
-                    {importPreview.campaign.description}
-                  </p>
+          {importPreview && importingArchive ? (
+            <div className="flex flex-col gap-2" aria-live="polite">
+              <div className="flex items-center justify-between text-[12px] text-text-secondary">
+                <span>Restoring audio files...</span>
+                {archiveImportProgress.totalFiles > 0 && (
+                  <span className="tabular-nums">
+                    {archiveImportProgress.completedFiles} of {archiveImportProgress.totalFiles} (
+                    {formatBytes(archiveImportProgress.completedBytes)} /{' '}
+                    {formatBytes(archiveImportProgress.totalBytes)})
+                  </span>
                 )}
-                <p className="text-[13px] text-text-secondary">
-                  {importPreview.campaign.climates.length} climate
-                  {importPreview.campaign.climates.length !== 1 ? 's' : ''}
-                  {' / '}
-                  {importPreview.campaign.climates.reduce(
-                    (sum, cl) => sum + cl.tracks.length,
-                    0,
-                  )}{' '}
-                  track
-                  {importPreview.campaign.climates.reduce(
-                    (sum, cl) => sum + cl.tracks.length,
-                    0,
-                  ) !== 1
-                    ? 's'
-                    : ''}
-                </p>
               </div>
-              {importPreview.warnings.length > 0 && (
-                <div className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 p-3">
-                  <div className="flex items-center gap-2 text-[13px] font-medium text-warning">
-                    <AlertTriangle className="size-4" />
-                    Warnings
-                  </div>
-                  <ul className="flex flex-col gap-1">
-                    {importPreview.warnings.map((w) => (
-                      <li key={w} className="text-[12px] text-warning/80">
-                        {w}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <div
+                role="progressbar"
+                aria-label="Restoring campaign backup"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={
+                  archiveImportProgress.totalBytes > 0
+                    ? Math.round(
+                        (archiveImportProgress.completedBytes / archiveImportProgress.totalBytes) *
+                          100,
+                      )
+                    : 100
+                }
+                className="h-2 overflow-hidden rounded-full bg-surface-3"
+              >
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-200 motion-reduce:transition-none"
+                  style={{
+                    width: `${
+                      archiveImportProgress.totalBytes > 0
+                        ? Math.round(
+                            (archiveImportProgress.completedBytes /
+                              archiveImportProgress.totalBytes) *
+                              100,
+                          )
+                        : 100
+                    }%`,
+                  }}
+                />
+              </div>
             </div>
+          ) : (
+            importPreview && (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1">
+                  <p className="text-[14px] font-medium text-text-primary">
+                    {importPreview.campaign.name}
+                  </p>
+                  {importPreview.campaign.description && (
+                    <p className="text-[13px] text-text-secondary">
+                      {importPreview.campaign.description}
+                    </p>
+                  )}
+                  <p className="text-[13px] text-text-secondary">
+                    {importPreview.campaign.climates.length} climate
+                    {importPreview.campaign.climates.length !== 1 ? 's' : ''}
+                    {' / '}
+                    {importPreview.campaign.climates.reduce(
+                      (sum, cl) => sum + cl.tracks.length,
+                      0,
+                    )}{' '}
+                    track
+                    {importPreview.campaign.climates.reduce(
+                      (sum, cl) => sum + cl.tracks.length,
+                      0,
+                    ) !== 1
+                      ? 's'
+                      : ''}
+                    {importPreview.kind === 'archive' && (
+                      <>
+                        {' · '}
+                        {importPreview.summary.assetCount} bundled audio asset
+                        {importPreview.summary.assetCount !== 1 ? 's' : ''} (
+                        {formatBytes(importPreview.summary.totalAssetBytes)})
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                {importPreview.kind === 'config' &&
+                  importPreview.preservedFoundCount > 0 &&
+                  importPreview.missingPreservedPaths.length === 0 && (
+                    <div className="flex items-center gap-2 text-[12px] text-success">
+                      <CheckCircle2 className="size-4 shrink-0" />
+                      All {String(importPreview.preservedFoundCount)} preserved local audio file
+                      {importPreview.preservedFoundCount === 1 ? '' : 's'} found on disk.
+                    </div>
+                  )}
+
+                {importPreview.kind === 'archive' && importPreview.summary.complete && (
+                  <div className="flex items-center gap-2 text-[12px] text-success">
+                    <CheckCircle2 className="size-4 shrink-0" />
+                    Complete portable backup — audio will be restored into managed storage without
+                    overwriting existing campaigns.
+                  </div>
+                )}
+
+                {importPreview.warnings.length > 0 && (
+                  <div className="flex max-h-48 flex-col gap-2 overflow-y-auto rounded-md border border-warning/30 bg-warning/10 p-3">
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-warning">
+                      <AlertTriangle className="size-4 shrink-0" />
+                      Warnings
+                    </div>
+                    <ul className="flex flex-col gap-1">
+                      {importPreview.warnings.map((w) => (
+                        <li key={w} className="text-[12px] text-warning/80">
+                          {w}
+                        </li>
+                      ))}
+                    </ul>
+                    {importPreview.kind === 'config' &&
+                      importPreview.missingPreservedPaths.length > 0 && (
+                        <ul className="mt-1 flex flex-col gap-1 border-t border-warning/20 pt-2">
+                          {importPreview.missingPreservedPaths.slice(0, 10).map((item) => (
+                            <li
+                              key={item.path}
+                              className="break-all text-[11px] text-text-secondary"
+                            >
+                              {item.path} <span className="text-warning/80">({item.reason})</span>
+                            </li>
+                          ))}
+                          {importPreview.missingPreservedPaths.length > 10 && (
+                            <li className="text-[11px] text-warning/80">
+                              …and {String(importPreview.missingPreservedPaths.length - 10)} more
+                            </li>
+                          )}
+                        </ul>
+                      )}
+                  </div>
+                )}
+              </div>
+            )
           )}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setImportPreview(null)}>
+            <Button
+              variant="ghost"
+              disabled={importingArchive}
+              onClick={() => setImportPreview(null)}
+            >
               Cancel
             </Button>
-            <Button onClick={handleConfirmImport}>Import</Button>
+            <Button disabled={importingArchive} onClick={() => void handleConfirmImport()}>
+              {importingArchive ? 'Restoring...' : 'Import'}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

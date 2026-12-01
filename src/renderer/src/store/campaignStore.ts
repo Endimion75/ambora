@@ -17,10 +17,12 @@ import { DEFAULTS, CLIMATE_COLORS, CLIMATE_ICONS, AMBIENT_DEFAULTS } from '@/lib
 import { AmbientEngine } from '@/audio/AmbientEngine'
 import { clampPitchVariation } from '@/audio/playbackVariation'
 import { useAmbientPresetStore } from '@/store/ambientPresetStore'
+import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import {
   CAMPAIGN_LIMITS,
   validateCampaignsForPersistence,
 } from '../../../shared/campaignValidation'
+import { applyCampaignMediaRelocation } from '../../../shared/mediaRelocation'
 import {
   extractLayerPresetSettings,
   mergeLayerPresetSettings,
@@ -48,6 +50,7 @@ interface CampaignStore {
     id: string,
     onProgress: (progress: CollectMediaProgress) => void,
   ) => Promise<CollectCampaignMediaResult | null>
+  relocateCampaignMedia: (id: string, replacements: ReadonlyMap<string, string>) => number
   setActiveCampaign: (id: string | null) => void
 
   // Climate CRUD
@@ -419,6 +422,33 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
     set({ campaigns })
     persist(campaigns)
     return result
+  },
+
+  relocateCampaignMedia: (id, replacements) => {
+    if (replacements.size === 0) return 0
+    const currentCampaign = get().campaigns.find((candidate) => candidate.id === id)
+    if (!currentCampaign) return 0
+
+    const { campaign: relocated, affectedItemIds } = applyCampaignMediaRelocation(
+      currentCampaign,
+      replacements,
+    )
+    if (affectedItemIds.length === 0) return 0
+
+    AmbientEngine.getInstance().remapLocalPaths(
+      new Set(currentCampaign.climates.map((climate) => climate.id)),
+      new Map(replacements),
+    )
+
+    const campaigns = get().campaigns.map((candidate) =>
+      candidate.id === id ? { ...relocated, updatedAt: now() } : candidate,
+    )
+    set({ campaigns })
+    // Clear cached diagnostics for relocated tracks/clips/soundboard items so
+    // ClimateGrid, ClimateDetail, and Soundboard immediately re-probe them.
+    useDiagnosticsStore.getState().forgetTracks(affectedItemIds)
+    persist(campaigns)
+    return affectedItemIds.length
   },
 
   setActiveCampaign: (id) => {

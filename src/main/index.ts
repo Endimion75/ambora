@@ -1,9 +1,13 @@
 import { app, BrowserWindow, ipcMain, protocol, dialog, desktopCapturer, session } from 'electron'
-import { writeFileSync } from 'node:fs'
-import { join } from 'path'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'path'
 import { randomUUID } from 'node:crypto'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { AMBORA_FILE_FILTER } from '../shared/exportTypes'
+import {
+  AMBORA_ARCHIVE_FILE_FILTER,
+  AMBORA_FILE_FILTER,
+  AMBORA_IMPORT_FILE_FILTERS,
+} from '../shared/exportTypes'
 import icon from '../../resources/icon.png?asset'
 import { configureRuntimeProfile } from './profile'
 import { loadCampaigns, saveCampaigns, flushSave } from './data'
@@ -33,10 +37,20 @@ import {
 } from './windowSecurity'
 import { collectCampaignMedia, validateCollectRequestId } from './collectCampaignMedia'
 import {
+  checkLocalAudioPaths,
   readBoundedImportFile,
+  sanitizeArchiveFilename,
   sanitizeExportFilename,
   validateCampaignExportPayload,
 } from './campaignImportExport'
+import {
+  exportCompleteCampaignArchive,
+  importCompleteCampaignArchive,
+  inspectCampaignArchive,
+  preflightCompleteCampaignExport,
+  readFileLeadingBytes,
+} from './campaignArchive'
+import { isZipMagic } from './zipArchive'
 import { fetchYouTubeTitle } from './youtubeMetadata'
 import {
   validateRemoteBroadcastFlag,
@@ -44,13 +58,37 @@ import {
   validateRemoteStateMessage,
 } from '../shared/remoteStateValidation'
 import { initAutoUpdate } from './autoUpdate'
-import type { Campaign, CollectMediaProgress } from '../shared/types'
+import type {
+  AudioPathCheckEntry,
+  Campaign,
+  CampaignArchiveProgress,
+  CollectMediaProgress,
+  ExportCampaignArchiveOptions,
+  ExportCampaignArchiveResult,
+  ImportCampaignArchiveResult,
+  InspectedCampaignImport,
+} from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
 // token -> absolute file path, and the reverse index so repeated requests for
 // the same file reuse one token instead of growing the registry unbounded.
 const audioPathRegistry = new Map<string, string>()
 const audioTokenByPath = new Map<string, string>()
+// Opaque single-use tokens binding user-selected archive files from open dialog
+// to subsequent restore requests (prevents arbitrary path extraction via IPC).
+const MAX_PENDING_ARCHIVE_IMPORTS = 16
+const pendingArchiveImports = new Map<string, string>()
+
+function rememberPendingArchiveImport(filePath: string): string {
+  while (pendingArchiveImports.size >= MAX_PENDING_ARCHIVE_IMPORTS) {
+    const oldest = pendingArchiveImports.keys().next().value
+    if (oldest === undefined) break
+    pendingArchiveImports.delete(oldest)
+  }
+  const token = randomUUID()
+  pendingArchiveImports.set(token, filePath)
+  return token
+}
 
 function createWindow(navPolicy: DesktopNavigationPolicy): BrowserWindow {
   // Create the browser window.
@@ -268,6 +306,188 @@ function registerIpcHandlers(
           })
         }
       })
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:export-archive',
+    isTrustedIpc,
+    async (
+      event,
+      campaign: Campaign,
+      options: ExportCampaignArchiveOptions | undefined,
+      requestId: string,
+    ): Promise<ExportCampaignArchiveResult> => {
+      const validatedRequestId = validateCollectRequestId(requestId)
+      if (!validatedRequestId) {
+        throw new Error('Invalid archive export request id')
+      }
+      if (
+        options !== undefined &&
+        (typeof options !== 'object' ||
+          options === null ||
+          Array.isArray(options) ||
+          (options.allowIncomplete !== undefined && typeof options.allowIncomplete !== 'boolean'))
+      ) {
+        throw new Error('Invalid archive export options')
+      }
+      const allowIncomplete = options?.allowIncomplete === true
+      const sendProgress = (progress: CampaignArchiveProgress): void => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('campaign:archive-progress', {
+            requestId: validatedRequestId,
+            progress,
+          })
+        }
+      }
+
+      const preflight = await preflightCompleteCampaignExport(campaign, sendProgress)
+      if (preflight.missingFiles.length > 0 && !allowIncomplete) {
+        return {
+          ok: false,
+          complete: false,
+          exportedAssets: 0,
+          deduplicatedReferences: preflight.deduplicatedReferences,
+          totalAssetBytes: 0,
+          missingFiles: preflight.missingFiles,
+          error: `${String(preflight.missingFiles.length)} audio file${preflight.missingFiles.length === 1 ? '' : 's'} could not be read`,
+        }
+      }
+
+      const safeSuggestedName = sanitizeArchiveFilename(campaign.name)
+      const { canceled, filePath } = await dialog.showSaveDialog({
+        defaultPath: safeSuggestedName,
+        filters: [AMBORA_ARCHIVE_FILE_FILTER],
+      })
+      if (canceled || !filePath) {
+        return {
+          ok: false,
+          canceled: true,
+          complete: preflight.missingFiles.length === 0,
+          exportedAssets: 0,
+          deduplicatedReferences: preflight.deduplicatedReferences,
+          totalAssetBytes: 0,
+          missingFiles: preflight.missingFiles,
+        }
+      }
+
+      return exportCompleteCampaignArchive(
+        campaign,
+        filePath,
+        app.getVersion(),
+        { allowIncomplete },
+        sendProgress,
+        preflight,
+      )
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:inspect-import',
+    isTrustedIpc,
+    async (): Promise<InspectedCampaignImport | null> => {
+      const { canceled, filePaths } = await dialog.showOpenDialog({
+        filters: AMBORA_IMPORT_FILE_FILTERS,
+        properties: ['openFile'],
+      })
+      if (canceled || filePaths.length === 0) return null
+      const selectedPath = filePaths[0]
+      const fileName = basename(selectedPath)
+
+      const leading = await readFileLeadingBytes(selectedPath, 4)
+      if (isZipMagic(leading)) {
+        const inspected = await inspectCampaignArchive(selectedPath)
+        if (!inspected.ok) {
+          throw new Error(inspected.error)
+        }
+        const importToken = rememberPendingArchiveImport(selectedPath)
+        return {
+          kind: 'archive',
+          fileName,
+          importToken,
+          summary: inspected.summary,
+          previewCampaign: inspected.previewCampaign,
+          warnings: inspected.warnings,
+        }
+      }
+
+      const rawJson = readBoundedImportFile(selectedPath)
+      return {
+        kind: 'config',
+        fileName,
+        rawJson,
+      }
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:import-archive',
+    isTrustedIpc,
+    async (event, importToken: string, requestId: string): Promise<ImportCampaignArchiveResult> => {
+      const validatedRequestId = validateCollectRequestId(requestId)
+      if (!validatedRequestId) {
+        throw new Error('Invalid archive import request id')
+      }
+      const validatedToken = validateCollectRequestId(importToken)
+      if (!validatedToken) {
+        throw new Error('Invalid archive import token')
+      }
+      const archivePath = pendingArchiveImports.get(validatedToken)
+      if (!archivePath) {
+        throw new Error('Import session expired — please select the archive again')
+      }
+      pendingArchiveImports.delete(validatedToken)
+
+      return importCompleteCampaignArchive(archivePath, (progress: CampaignArchiveProgress) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('campaign:archive-progress', {
+            requestId: validatedRequestId,
+            progress,
+          })
+        }
+      })
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:pick-folder',
+    isTrustedIpc,
+    async (_event, defaultPath?: string): Promise<string | null> => {
+      let safeDefaultPath: string | undefined
+      if (
+        typeof defaultPath === 'string' &&
+        defaultPath.trim().length > 0 &&
+        defaultPath.length <= 4096 &&
+        // eslint-disable-next-line no-control-regex
+        !/[\x00-\x1f]/.test(defaultPath)
+      ) {
+        try {
+          if (existsSync(defaultPath) && statSync(defaultPath).isDirectory()) {
+            safeDefaultPath = defaultPath
+          }
+        } catch {
+          safeDefaultPath = undefined
+        }
+      }
+      const { canceled, filePaths } = await dialog.showOpenDialog({
+        ...(safeDefaultPath ? { defaultPath: safeDefaultPath } : {}),
+        properties: ['openDirectory'],
+      })
+      if (canceled || filePaths.length === 0) return null
+      return filePaths[0]
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:check-audio-paths',
+    isTrustedIpc,
+    (_event, paths: string[]): Promise<Record<string, AudioPathCheckEntry>> => {
+      return checkLocalAudioPaths(paths)
     },
   )
 

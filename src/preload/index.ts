@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
+  AudioPathCheckEntry,
   Campaign,
+  CampaignArchiveProgress,
   LoadCampaignsResult,
   SaveCampaignsResult,
   RemoteCommand,
@@ -8,6 +10,10 @@ import type {
   RemoteFullState,
   CollectCampaignMediaResult,
   CollectMediaProgress,
+  ExportCampaignArchiveOptions,
+  ExportCampaignArchiveResult,
+  ImportCampaignArchiveResult,
+  InspectedCampaignImport,
   UpdateStatus,
   RemoteClientInfo,
 } from '../shared/types'
@@ -54,6 +60,62 @@ const api = {
   exportCampaign: (json: string, suggestedName: string): Promise<boolean> =>
     ipcRenderer.invoke('campaign:export', json, suggestedName),
   importCampaign: (): Promise<string | null> => ipcRenderer.invoke('campaign:import'),
+  inspectCampaignImport: (): Promise<InspectedCampaignImport | null> =>
+    ipcRenderer.invoke('campaign:inspect-import'),
+  exportCampaignArchive: async (
+    campaign: Campaign,
+    options: ExportCampaignArchiveOptions,
+    onProgress: (progress: CampaignArchiveProgress) => void,
+  ): Promise<ExportCampaignArchiveResult> => {
+    const requestId = createRequestId()
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      message: { requestId: string; progress: CampaignArchiveProgress },
+    ): void => {
+      if (message.requestId === requestId) onProgress(message.progress)
+    }
+    ipcRenderer.on('campaign:archive-progress', handler)
+    try {
+      const result: ExportCampaignArchiveResult = await ipcRenderer.invoke(
+        'campaign:export-archive',
+        campaign,
+        options,
+        requestId,
+      )
+      if (result.finalProgress) onProgress(result.finalProgress)
+      return result
+    } finally {
+      ipcRenderer.removeListener('campaign:archive-progress', handler)
+    }
+  },
+  importCampaignArchive: async (
+    importToken: string,
+    onProgress: (progress: CampaignArchiveProgress) => void,
+  ): Promise<ImportCampaignArchiveResult> => {
+    const requestId = createRequestId()
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      message: { requestId: string; progress: CampaignArchiveProgress },
+    ): void => {
+      if (message.requestId === requestId) onProgress(message.progress)
+    }
+    ipcRenderer.on('campaign:archive-progress', handler)
+    try {
+      const result: ImportCampaignArchiveResult = await ipcRenderer.invoke(
+        'campaign:import-archive',
+        importToken,
+        requestId,
+      )
+      if (result.finalProgress) onProgress(result.finalProgress)
+      return result
+    } finally {
+      ipcRenderer.removeListener('campaign:archive-progress', handler)
+    }
+  },
+  pickMediaFolder: (defaultPath?: string): Promise<string | null> =>
+    ipcRenderer.invoke('campaign:pick-folder', defaultPath),
+  checkAudioPaths: (paths: string[]): Promise<Record<string, AudioPathCheckEntry>> =>
+    ipcRenderer.invoke('campaign:check-audio-paths', paths),
   collectCampaignMedia: async (
     campaign: Campaign,
     onProgress: (progress: CollectMediaProgress) => void,

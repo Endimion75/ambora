@@ -18,9 +18,9 @@ Deferral does not mean rejection.
 | --- | ---------------------------------------------------------- | -------- | --------------------------------------------------- |
 | F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)   |
 | F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed) |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (pending manual sign-off)    |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (pending manual sign-off)    |
-| F04 | Portable campaign backup including audio assets            | High     | Planned - Task 007                                  |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)   |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)   |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (pending manual sign-off)    |
 
 ## Deferred functionality
 
@@ -59,8 +59,11 @@ music volume alongside ambient layer settings.
 
 ### F04 - Portable campaigns
 
-Existing .ambora exports contain configuration but not local
-audio assets. Implement complete portable backup and restoration.
+Implemented in Task 007 (`dev/campaign-backup`) via three related workflows:
+
+- **F04-A**: Configuration-only `.ambora` export with a `"Preserve local audio file paths"` toggle (enabled by default in the Export dialog) retaining local music, ambient, and soundboard references on import and reporting missing files without discarding saved paths, while preserving legacy sharing exports when unchecked.
+- **F04-B**: Self-contained portable `.ambora.zip` campaign backup and restoration using streaming ZIP/ZIP64 I/O (`node:zlib` + `node:fs`), versioned `manifest.json`, content-deduplicated local audio assets, preserved YouTube references, preflight missing-file reporting, independent managed-storage restoration, and safe cleanup on failed/interrupted imports.
+- **F04-C**: Campaign-level `"Relocate media library"` action with dry-run preview, strict directory-boundary and Windows case/separator normalization, found/missing counts, non-destructive path-only updates, and automatic missing-audio indicator refresh.
 
 ### F05 - Background ducking
 

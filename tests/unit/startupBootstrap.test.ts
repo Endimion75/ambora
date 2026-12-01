@@ -196,6 +196,12 @@ vi.mock('../../src/main/audioProbe', () => ({
 vi.mock('../../src/main/collectCampaignMedia', () => ({
   collectCampaignMedia: vi.fn(),
   validateCollectRequestId: vi.fn((id: unknown) => (typeof id === 'string' && id ? id : null)),
+  DEFAULT_FS_OPS: {},
+  isSafeManagedSegment: vi.fn(() => true),
+  validateManagedCampaignId: vi.fn((id: unknown) => String(id)),
+  verifyManagedDirectoryChain: vi.fn(),
+  isInside: vi.fn(() => true),
+  failureReason: vi.fn(() => 'error'),
 }))
 
 vi.mock('../../src/main/data', () => ({
@@ -370,6 +376,11 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'app:get-version',
       'campaign:export',
       'campaign:import',
+      'campaign:inspect-import',
+      'campaign:export-archive',
+      'campaign:import-archive',
+      'campaign:pick-folder',
+      'campaign:check-audio-paths',
       'campaign:collect-media',
       'youtube:get-title',
     ]

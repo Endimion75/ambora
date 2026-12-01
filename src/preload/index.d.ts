@@ -1,5 +1,7 @@
 import type {
+  AudioPathCheckEntry,
   Campaign,
+  CampaignArchiveProgress,
   LoadCampaignsResult,
   SaveCampaignsResult,
   RemoteCommand,
@@ -7,6 +9,10 @@ import type {
   RemoteFullState,
   CollectCampaignMediaResult,
   CollectMediaProgress,
+  ExportCampaignArchiveOptions,
+  ExportCampaignArchiveResult,
+  ImportCampaignArchiveResult,
+  InspectedCampaignImport,
   UpdateStatus,
   RemoteClientInfo,
 } from '../shared/types'
@@ -25,6 +31,18 @@ interface AmboraAPI {
   getAppVersion(): Promise<string>
   exportCampaign(json: string, suggestedName: string): Promise<boolean>
   importCampaign(): Promise<string | null>
+  inspectCampaignImport(): Promise<InspectedCampaignImport | null>
+  exportCampaignArchive(
+    campaign: Campaign,
+    options: ExportCampaignArchiveOptions,
+    onProgress: (progress: CampaignArchiveProgress) => void,
+  ): Promise<ExportCampaignArchiveResult>
+  importCampaignArchive(
+    importToken: string,
+    onProgress: (progress: CampaignArchiveProgress) => void,
+  ): Promise<ImportCampaignArchiveResult>
+  pickMediaFolder(defaultPath?: string): Promise<string | null>
+  checkAudioPaths(paths: string[]): Promise<Record<string, AudioPathCheckEntry>>
   collectCampaignMedia(
     campaign: Campaign,
     onProgress: (progress: CollectMediaProgress) => void,

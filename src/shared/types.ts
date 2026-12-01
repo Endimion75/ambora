@@ -217,6 +217,88 @@ export interface CollectCampaignMediaResult {
   finalProgress: CollectMediaProgress
 }
 
+export interface ArchiveMissingFile {
+  itemType: CampaignMediaType
+  itemName: string
+  contextName?: string
+  sourcePath: string
+  reason: string
+}
+
+export type CampaignArchivePhase = 'verifying' | 'writing' | 'extracting' | 'complete'
+
+export interface CampaignArchiveProgress {
+  phase: CampaignArchivePhase
+  completedFiles: number
+  totalFiles: number
+  completedBytes: number
+  totalBytes: number
+  deduplicatedFiles?: number
+}
+
+export interface ExportCampaignArchiveOptions {
+  /** When false (default), missing or unreadable source files abort before creating an archive. */
+  allowIncomplete?: boolean
+}
+
+export interface ExportCampaignArchiveResult {
+  ok: boolean
+  canceled?: boolean
+  complete: boolean
+  exportedAssets: number
+  deduplicatedReferences: number
+  totalAssetBytes: number
+  missingFiles: ArchiveMissingFile[]
+  error?: string
+  finalProgress?: CampaignArchiveProgress
+}
+
+export interface ArchiveImportSummary {
+  campaignName: string
+  description?: string
+  climateCount: number
+  trackCount: number
+  ambientClipCount: number
+  soundboardCount: number
+  assetCount: number
+  totalAssetBytes: number
+  complete: boolean
+  missingFilesCount: number
+  exportedAt?: string
+  appVersion?: string
+}
+
+export type InspectedCampaignImport =
+  | {
+      kind: 'config'
+      fileName: string
+      rawJson: string
+    }
+  | {
+      kind: 'archive'
+      fileName: string
+      importToken: string
+      summary: ArchiveImportSummary
+      previewCampaign: Campaign
+      warnings: string[]
+    }
+
+export interface ImportCampaignArchiveResult {
+  ok: boolean
+  campaign?: Campaign
+  warnings: string[]
+  restoredAssets: number
+  restoredBytes: number
+  complete?: boolean
+  error?: string
+  finalProgress?: CampaignArchiveProgress
+}
+
+export interface AudioPathCheckEntry {
+  exists: boolean
+  reason?: string
+}
+
 // WebSocket protocol types
 
 export type MixerBus = 'music' | 'ambient' | 'sfx'

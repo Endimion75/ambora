@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/ambient-sequences` (branched from Task 005-B)
+- **Active Branch**: `dev/campaign-backup` (branched after Task 006 manual acceptance)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -664,6 +664,37 @@ Remaining limitations:
   - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
   - ESLint on all 18 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 16 files; pre-existing Windows CRLF warnings only on `ambientScheduling.ts`, and `remote/remote.js` ignored by ESLint config).
   - `npm run build`: **Pass** (`out/main/index.js` `164.04 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - **Runtime acceptance (PASSED)**: Owner confirmed Task 006 passed manual acceptance in the isolated `ambora-dev` profile.
+
+### Task 007 — Campaign Backup, Portability and Media Relocation (2026-12-01)
+
+- **Scope (`dev/campaign-backup`)**:
+  - Addressed backlog item `F04` via three related features: `F04-A` (configuration-only backup with optional preserved local file paths), `F04-B` (self-contained portable complete campaign ZIP archive export/import), and `F04-C` (campaign-level media library path relocation), reusing shared campaign serialization/validation and `Collect Media` managed-directory security primitives.
+  - Zero new npm dependencies added (inspected existing dependencies first: no direct production ZIP writer/reader existed; built a focused streaming ZIP/ZIP64 module on Node.js built-in `node:zlib` including native `zlib.crc32()`, `node:fs`, `node:crypto`, and `node:stream`, keeping `npm audit --omit=dev` at 0 vulnerabilities and preserving offline reproducibility).
+- **F04-A — Configuration-only export & import (`src/shared/exportTypes.ts`, `src/shared/campaignSerialization.ts`, `src/main/campaignImportExport.ts`, `src/renderer/src/components/ExportCampaignDialog.tsx`, `src/renderer/src/components/Sidebar.tsx`)**:
+  - Extended Export into a modal offering **Configuration only** (`.ambora`) and **Complete campaign** (`.ambora.zip`).
+  - Added `"Preserve local audio file paths"` checkbox (enabled by default in the UI; API default remains `preserveLocalPaths: false` for backwards compatibility with existing callers/tests).
+  - Preserves original `localFilePath` on music tracks, ambient clips, and soundboard sounds alongside climates & ordering, track `enabled` states, ambience presets, ambient playback modes (including `sequence`) and clip ordering, soundboard settings/shortcuts, and YouTube references; unchecking reproduces legacy path-stripped `.ambora` v5 sharing exports.
+  - Kept `AMBORA_FILE_VERSION = 5` with optional `ambora.preserveLocalPaths` and optional item `localFilePath` fields so existing v1–v5 `.ambora` exports remain fully compatible.
+  - On import, validates and retains all preserved paths (never discarding missing paths so they can be relocated later) and checks disk existence via `checkLocalAudioPaths()` to report missing files in the Import Preview dialog.
+- **F04-B — Complete portable campaign archive (`src/main/zipArchive.ts`, `src/main/campaignArchive.ts`, `src/main/collectCampaignMedia.ts`, `src/renderer/src/components/ExportCampaignDialog.tsx`, `src/renderer/src/components/Sidebar.tsx`)**:
+  - **Archive format**: Standard PKWARE ZIP / ZIP64 archive (`.ambora.zip`) containing `manifest.json` (`DEFLATE`, `ambora.format: "ambora-campaign-archive"`, `ambora.archiveVersion: 1`, `ambora.version: 5`, `ambora.complete`, `assets[]`, `campaign`) and `media/{music,ambient,sfx}/<safeFileName>` (`STORE`, streaming 64 KiB chunks with live size and CRC-32 checks).
+  - **Deduplication & portability**: Preflight verifies every referenced local audio file via `validateLocalAudioPath()` + streaming SHA-256 & CRC-32; deduplicates both repeated references to the same path and byte-identical copies at different paths, allocates collision-safe filenames for distinct assets sharing a basename, emits portable `mediaAssetId` references with zero absolute paths, preserves YouTube tracks without downloading audio, and never modifies the source campaign or source audio files.
+  - **Missing source handling**: Default export (`allowIncomplete: false`) aborts before writing any archive file and lists all missing/unreadable sources; an explicit opt-in `"Export partial backup anyway"` marks `ambora.complete: false` and `missingFilesCount` in the manifest and surfaces explicit incomplete-backup warnings on both export and import.
+  - **Restoration & cleanup**: `campaign:inspect-import` opens `.ambora` or `.zip` files, detects ZIP magic bytes, validates the archive without writing to disk, and issues a single-use opaque `importToken` bound to the user-selected file. `campaign:import-archive` creates a brand-new `newCampaignId` directory under `<userData>/ambora-data/campaigns/<newCampaignId>/media/<type>/`, extracts deduplicated assets once (preserving shared references across tracks/clips/soundboard), validates CRC-32, SHA-256, `verifyManagedDirectoryChain` containment, exclusive `O_CREAT | O_EXCL | O_NOFOLLOW` writes, and `validateSingleCampaign()`. On any failure, safely removes only the newly created `<newCampaignId>` directory after containment verification without disturbing existing campaigns.
+  - **Archive security bounds**: Rejects Zip Slip traversal (`..`), absolute paths, drive letters, backslashes, control chars, Windows reserved device names (including superscript `COM¹²³`/`LPT¹²³`), duplicate case-colliding names, Unix symlink/special file modes, encrypted entries, unsupported compression methods, unexpected/unreferenced extra entries, overlapping data extents, and declared or live-streaming decompressed size/entry-count bombs.
+- **F04-C — Relocate media library (`src/shared/mediaRelocation.ts`, `src/renderer/src/components/RelocateMediaDialog.tsx`, `src/renderer/src/store/campaignStore.ts`, `src/renderer/src/store/diagnosticsStore.ts`, `src/renderer/src/components/Sidebar.tsx`)**:
+  - Added campaign-level `"Relocate media library"` menu action beside `"Collect Media"` and `"Export"`.
+  - Dialog provides Original library folder (type/paste, Browse, or quick-pick detected folders), Replacement library folder (type/paste or Browse), live dry-run preview with matched / found / still-missing / unchanged counts and per-item before → after list, and Apply / Cancel buttons.
+  - Enforces strict directory-boundary matching (preventing false prefix matches like `D:\RPG Audio` matching `D:\RPG Audio 2`), Windows slash/case normalization while preserving relative subfolder casing, drive-root and cross-OS POSIX→Windows relocation, repeated relocations across multiple libraries, non-destructive metadata-only updates (never moving/renaming/copying/deleting files), and automatic missing-audio diagnostics refresh via `diagnosticsStore.forgetTracks()` + `AmbientEngine.remapLocalPaths()`.
+- **Guarded IPC & preload (`src/main/index.ts`, `src/preload/index.ts`, `src/preload/index.d.ts`)**:
+  - Added 5 narrowly scoped guarded `ipcMain.handle` channels (`campaign:inspect-import`, `campaign:export-archive`, `campaign:import-archive`, `campaign:pick-folder`, `campaign:check-audio-paths`) protected by `isTrustedIpc`, plus `campaign:archive-progress` filtered by Web Crypto UUID `requestId`. Preload exposes 26 scoped keys (25 methods + `platform`) with zero Node.js built-ins or shims in `out/preload/index.js`.
+- **Automated verification (Task 007)**:
+  - Added `tests/unit/campaignBackupAndArchive.test.ts` (8 tests, including live Windows `.NET System.IO.Compression.ZipFile` extraction interoperability verification) and `tests/unit/mediaRelocation.test.ts` (3 tests); expanded `tests/unit/preloadBridge.test.ts` (+1 test) and `tests/unit/startupBootstrap.test.ts` (all 16 main IPC handles guarded).
+  - `npm run test`: **48 files, 457 passed** (+12 new tests over Task 006's 445).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 22 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 21 files; pre-existing Windows CRLF warnings only on `diagnosticsStore.ts`).
+  - `npm run build`: **Pass** (`out/main/index.js` `261.75 kB`, `out/preload/index.js` `5.19 kB`, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
   - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (Electron not launched during task).
 
 ## Development Lesson 001 - Validate Before Implementing

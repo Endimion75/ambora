@@ -1,5 +1,6 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
-import type { AmbientClipOrder, AmbientMode } from '../shared/types'
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs'
+import { access, stat } from 'node:fs/promises'
+import type { AmbientClipOrder, AmbientMode, AudioPathCheckEntry } from '../shared/types'
 import { AMBORA_FILE_VERSION } from '../shared/exportTypes'
 import { isReservedPresetName, normalizePresetNameKey } from '../shared/ambientPresets'
 import {
@@ -12,6 +13,7 @@ import {
   createValidationBudget,
   isPlainObject,
 } from '../shared/campaignValidation'
+import { validateLocalAudioPath } from './localAudioPath'
 
 /**
  * Maximum `.ambora` campaign export/import size (8 MiB UTF-8).
@@ -90,11 +92,22 @@ export function sanitizeExportFilename(rawSuggestedName: unknown): string {
   return `${cleaned}.ambora`
 }
 
+/**
+ * Sanitize a renderer-supplied archive filename suggestion into a safe basename
+ * ending in `.ambora.zip`.
+ */
+export function sanitizeArchiveFilename(rawSuggestedName: unknown): string {
+  const base = sanitizeExportFilename(rawSuggestedName)
+  return `${base}.zip`
+}
+
 export type ExportPayloadValidationResult =
   | { ok: true; json: string }
   | { ok: false; error: string }
 
-function validateExportedCampaignStructure(campaign: Record<string, unknown>): string | null {
+export function validateExportedCampaignStructure(
+  campaign: Record<string, unknown>,
+): string | null {
   if (!isBoundedString(campaign.name, CAMPAIGN_LIMITS.maxNameLength, false)) {
     return 'Export payload campaign has an invalid name'
   }
@@ -167,6 +180,16 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
       if (!isOptionalBoundedString(track.youtubeUrl, CAMPAIGN_LIMITS.maxPathOrUrlLength)) {
         return `Export payload climate[${ci}].tracks[${ti}].youtubeUrl is invalid`
       }
+      if (
+        track.localFilePath !== undefined &&
+        (!isBoundedString(track.localFilePath, CAMPAIGN_LIMITS.maxPathOrUrlLength) ||
+          CONTROL_CHAR_RE.test(track.localFilePath))
+      ) {
+        return `Export payload climate[${ci}].tracks[${ti}].localFilePath is invalid`
+      }
+      if (!isOptionalBoundedString(track.mediaAssetId, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+        return `Export payload climate[${ci}].tracks[${ti}].mediaAssetId is invalid`
+      }
       if (!isOptionalFiniteNumber(track.duration)) {
         return `Export payload climate[${ci}].tracks[${ti}].duration is invalid`
       }
@@ -236,6 +259,16 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
           }
           if (!isBoundedString(clip.title, CAMPAIGN_LIMITS.maxNameLength)) {
             return `Export payload ambient clip[${cli}].title is invalid`
+          }
+          if (
+            clip.localFilePath !== undefined &&
+            (!isBoundedString(clip.localFilePath, CAMPAIGN_LIMITS.maxPathOrUrlLength) ||
+              CONTROL_CHAR_RE.test(clip.localFilePath))
+          ) {
+            return `Export payload ambient clip[${cli}].localFilePath is invalid`
+          }
+          if (!isOptionalBoundedString(clip.mediaAssetId, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+            return `Export payload ambient clip[${cli}].mediaAssetId is invalid`
           }
           if (!isOptionalFiniteNumber(clip.duration)) {
             return `Export payload ambient clip[${cli}].duration is invalid`
@@ -342,6 +375,16 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
       if (!isBoundedString(sound.name, CAMPAIGN_LIMITS.maxNameLength)) {
         return `Export payload soundboard[${si}].name is invalid`
       }
+      if (
+        sound.localFilePath !== undefined &&
+        (!isBoundedString(sound.localFilePath, CAMPAIGN_LIMITS.maxPathOrUrlLength) ||
+          CONTROL_CHAR_RE.test(sound.localFilePath))
+      ) {
+        return `Export payload soundboard[${si}].localFilePath is invalid`
+      }
+      if (!isOptionalBoundedString(sound.mediaAssetId, CAMPAIGN_LIMITS.maxShortFieldLength)) {
+        return `Export payload soundboard[${si}].mediaAssetId is invalid`
+      }
       if (!isFiniteNumber(sound.volume)) {
         return `Export payload soundboard[${si}].volume is invalid`
       }
@@ -433,6 +476,12 @@ export function validateCampaignExportPayload(rawJson: unknown): ExportPayloadVa
   if (!isOptionalBoundedString(parsed.ambora.appVersion, CAMPAIGN_LIMITS.maxShortFieldLength)) {
     return { ok: false, error: 'Export payload has an invalid appVersion' }
   }
+  if (
+    parsed.ambora.preserveLocalPaths !== undefined &&
+    typeof parsed.ambora.preserveLocalPaths !== 'boolean'
+  ) {
+    return { ok: false, error: 'Export payload has an invalid preserveLocalPaths flag' }
+  }
   if (!isPlainObject(parsed.campaign)) {
     return { ok: false, error: 'Export payload is missing campaign data' }
   }
@@ -490,4 +539,66 @@ export function readBoundedImportFile(
   } finally {
     closeSync(fd)
   }
+}
+
+const MAX_AUDIO_PATH_CHECKS = 10_000
+
+/**
+ * Check whether a bounded batch of candidate local audio file paths exist as
+ * readable regular files on disk.
+ *
+ * Security: every path is validated via `validateLocalAudioPath()` BEFORE any
+ * filesystem `stat()` or `access()` call, preventing non-audio file probing or
+ * UNC/device access.
+ */
+export async function checkLocalAudioPaths(
+  rawPaths: unknown,
+  platform: NodeJS.Platform = process.platform,
+): Promise<Record<string, AudioPathCheckEntry>> {
+  if (!Array.isArray(rawPaths)) {
+    throw new Error('Paths payload must be an array')
+  }
+  if (rawPaths.length > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
+    throw new Error('Too many paths requested')
+  }
+
+  const uniquePaths: string[] = []
+  const seen = new Set<string>()
+  for (const item of rawPaths) {
+    if (typeof item !== 'string') continue
+    if (seen.has(item)) continue
+    seen.add(item)
+    uniquePaths.push(item)
+    if (uniquePaths.length > MAX_AUDIO_PATH_CHECKS) {
+      throw new Error('Too many unique paths requested')
+    }
+  }
+
+  const results: Record<string, AudioPathCheckEntry> = {}
+  for (const rawPath of uniquePaths) {
+    const validated = validateLocalAudioPath(rawPath, platform)
+    if (!validated.ok) {
+      results[rawPath] = { exists: false, reason: validated.reason }
+      continue
+    }
+    try {
+      const stats = await stat(validated.filePath)
+      if (!stats.isFile()) {
+        results[rawPath] = { exists: false, reason: 'Path is not a file' }
+        continue
+      }
+      await access(validated.filePath, fsConstants.R_OK)
+      results[rawPath] = { exists: true }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      const reason =
+        code === 'ENOENT'
+          ? 'File not found'
+          : code === 'EACCES' || code === 'EPERM'
+            ? 'Permission denied'
+            : 'File cannot be accessed'
+      results[rawPath] = { exists: false, reason }
+    }
+  }
+  return results
 }

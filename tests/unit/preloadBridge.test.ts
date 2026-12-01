@@ -71,6 +71,11 @@ const EXPECTED_API_KEYS = [
   'getAppVersion',
   'exportCampaign',
   'importCampaign',
+  'inspectCampaignImport',
+  'exportCampaignArchive',
+  'importCampaignArchive',
+  'pickMediaFolder',
+  'checkAudioPaths',
   'collectCampaignMedia',
   'getServerInfo',
   'onRemoteCommand',
@@ -185,6 +190,17 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
 
     api.importCampaign()
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:import')
+
+    api.inspectCampaignImport()
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:inspect-import')
+
+    api.pickMediaFolder('D:\\Audio')
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:pick-folder', 'D:\\Audio')
+
+    api.checkAudioPaths(['D:\\Audio\\a.mp3'])
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:check-audio-paths', [
+      'D:\\Audio\\a.mp3',
+    ])
 
     api.getServerInfo()
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('server:get-info')
@@ -349,5 +365,65 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
     )
     expect(listeners.get('campaign:collect-media-progress')?.size ?? 0).toBe(0)
+  })
+
+  it('filters campaign:archive-progress by requestId and cleans up listeners for export and import', async () => {
+    await import('../../src/preload/index')
+    const api = exposedApis.get('api') as Window['api']
+
+    const midProgress = {
+      phase: 'writing' as const,
+      completedFiles: 1,
+      totalFiles: 2,
+      completedBytes: 50,
+      totalBytes: 100,
+    }
+    const finalProgress = {
+      phase: 'complete' as const,
+      completedFiles: 2,
+      totalFiles: 2,
+      completedBytes: 100,
+      totalBytes: 100,
+    }
+
+    mockIpcRenderer.invoke.mockImplementationOnce(
+      async (_channel: string, _campaign: Campaign, _opts: unknown, requestId: string) => {
+        emitIpc('campaign:archive-progress', {
+          requestId: 'other-req',
+          progress: { ...midProgress, completedFiles: 99 },
+        })
+        emitIpc('campaign:archive-progress', { requestId, progress: midProgress })
+        return {
+          ok: true,
+          complete: true,
+          exportedAssets: 2,
+          deduplicatedReferences: 0,
+          totalAssetBytes: 100,
+          missingFiles: [],
+          finalProgress,
+        }
+      },
+    )
+
+    const onExportProgress = vi.fn()
+    const fakeCampaign = { id: 'camp-1', name: 'Test', climates: [] } as unknown as Campaign
+    await api.exportCampaignArchive(fakeCampaign, { allowIncomplete: false }, onExportProgress)
+    expect(onExportProgress).toHaveBeenCalledTimes(2)
+    expect(onExportProgress).toHaveBeenNthCalledWith(1, midProgress)
+    expect(onExportProgress).toHaveBeenNthCalledWith(2, finalProgress)
+    expect(listeners.get('campaign:archive-progress')?.size ?? 0).toBe(0)
+
+    mockIpcRenderer.invoke.mockImplementationOnce(
+      async (_channel: string, _token: string, requestId: string) => {
+        emitIpc('campaign:archive-progress', { requestId, progress: midProgress })
+        throw new Error('corrupt archive')
+      },
+    )
+    const onImportProgress = vi.fn()
+    await expect(api.importCampaignArchive('tok-1', onImportProgress)).rejects.toThrow(
+      'corrupt archive',
+    )
+    expect(onImportProgress).toHaveBeenCalledTimes(1)
+    expect(listeners.get('campaign:archive-progress')?.size ?? 0).toBe(0)
   })
 })
