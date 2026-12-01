@@ -14,33 +14,56 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                                                                      |
-| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                           |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                         |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                           |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                           |
-| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied) |
-| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                   |
-| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`3190218`, manual acceptance passed)                   |
-| F09 | Custom Collect Media destination                           | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed)                   |
-| F11 | Show audio file in Explorer                                | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed)                   |
-| F12 | Remember last audio picker directory                       | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed)                   |
-| F10 | Campaign search and keyboard shortcut                      | Medium   | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                |
-| F14 | Reset saved positions confirmation                         | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                |
-| F15 | Campaign audio checking progress indicator                 | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                |
+| ID  | Feature                                                    | Priority | Status                                                                                                 |
+| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                                      |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                                    |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                                      |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                                      |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)            |
+| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                              |
+| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`3190218`, manual acceptance passed)                              |
+| F09 | Custom Collect Media destination                           | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed; 12/12 categories, 514 tests) |
+| F11 | Show audio file in Explorer                                | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed; 12/12 categories, 514 tests) |
+| F12 | Remember last audio picker directory                       | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed; 12/12 categories, 514 tests) |
+| F10 | Campaign search and keyboard shortcut                      | Medium   | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                           |
+| F14 | Reset saved positions confirmation                         | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                           |
+| F15 | Campaign audio checking progress indicator                 | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                           |
 
 ## Deferred functionality
 
-| ID  | Feature                                   | Priority | Implementation source                                   |
-| --- | ----------------------------------------- | -------- | ------------------------------------------------------- |
-| F01 | Live individual ambient layer volume      | Medium   | Deferred in favour of named ambience presets (Task 005) |
-| F02 | Live interval and probability adjustments | Medium   | Deferred in favour of named ambience presets (Task 005) |
-| F13 | YouTube audio level metering              | Medium   | Investigate existing AGC mechanism                      |
-| F16 | Remote synchronization coalescing         | Low      | Elettrico climate controls branch                       |
-| F17 | Light theme and contrast improvements     | Low      | Elettrico mixer branch                                  |
-| F18 | Development latency diagnostics           | Low      | Elettrico climate controls branch                       |
-| F19 | Extend presets to include music settings  | Medium   | Deferred follow-up to Task 005 / Task 005-B             |
+| ID  | Feature                                   | Priority | Classification / source                                                                   |
+| --- | ----------------------------------------- | -------- | ----------------------------------------------------------------------------------------- |
+| F01 | Live individual ambient layer volume      | Medium   | Owner/design — deferred in favour of named ambience presets (Task 005)                    |
+| F02 | Live interval and probability adjustments | Medium   | Owner/design — deferred in favour of named ambience presets (Task 005)                    |
+| F13 | YouTube audio level metering              | Medium   | Owner/technical investigation — investigate existing AGC mechanism                        |
+| F16 | Remote synchronization coalescing         | Low      | Community implementation — Elettrico `feature/climate-card-controls` branch               |
+| F17 | Light theme and contrast improvements     | Low      | Community implementation — Elettrico `feature/general-controls-and-mixer` branch          |
+| F18 | Development latency diagnostics           | Low      | Community implementation — Elettrico `feature/climate-card-controls` branch               |
+| F19 | Extend presets to include music settings  | Low      | AI proposal (reassessed from Medium; reconsider only if a concrete gameplay need emerges) |
+
+## Proposed & deferred future functionality (Community Review 2026-12-01)
+
+> All priorities below are **provisional**. Every entry remains **proposed or deferred** until explicitly approved by the project owner.
+
+| ID  | Feature                                                                 | Provisional priority | Estimated complexity | Status   | Origin / classification                                                                                                                     |
+| --- | ----------------------------------------------------------------------- | -------------------- | -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| F21 | Climate grouping and collapsible organizational categories              | High                 | Medium               | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #71](https://github.com/xetorthio/ambora/issues/71) |
+| F22 | Compact climate list view                                               | High                 | Low–medium           | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #71](https://github.com/xetorthio/ambora/issues/71) |
+| F23 | Stable climate positions and predictable navigation across window sizes | Medium               | Medium               | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #71](https://github.com/xetorthio/ambora/issues/71) |
+| F24 | Individual relinking of missing music tracks and ambient clips          | High                 | Medium               | Proposed | Community proposal — [Issue #45](https://github.com/xetorthio/ambora/issues/45)                                                             |
+| F25 | Sequential introductory music followed by a shuffled repeating playlist | Medium–high          | Medium               | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #72](https://github.com/xetorthio/ambora/issues/72) |
+| F26 | Mutually exclusive ambient or soundboard groups                         | Medium               | Medium               | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36)                                                             |
+| F27 | Audio waveform visualization with playback position                     | Medium               | Medium–high          | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36)                                                             |
+| F28 | Tablet and landscape remote layout                                      | Medium               | Medium               | Proposed | Community proposal — [Issue #75](https://github.com/xetorthio/ambora/issues/75)                                                             |
+| F29 | Dedicated per-device remote views                                       | Medium               | Medium               | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #73](https://github.com/xetorthio/ambora/issues/73) |
+| F30 | Expanded remote playback and individual volume controls                 | Medium               | Medium               | Proposed | Community proposal — [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #73](https://github.com/xetorthio/ambora/issues/73) |
+| F31 | Central reusable audio asset library                                    | Medium               | High                 | Proposed | Owner and AI design discussion                                                                                                              |
+| F32 | Automated climate and preset transitions                                | Medium               | High                 | Proposed | AI proposal                                                                                                                                 |
+| F33 | Advanced relationships between ambient layers and sounds                | Medium               | High                 | Proposed | AI proposal, related to [Issue #36](https://github.com/xetorthio/ambora/issues/36)                                                          |
+| F34 | Self-contained working campaign directories                             | Low                  | High                 | Deferred | Community proposal — [Issue #40](https://github.com/xetorthio/ambora/issues/40)                                                             |
+| F35 | External MIDI/OSC controller integration                                | Low                  | High                 | Proposed | Community proposal — [Issue #73](https://github.com/xetorthio/ambora/issues/73)                                                             |
+| F36 | Desktop and remote localization                                         | Low                  | Medium–high          | Proposed | Community proposal — [Issue #57](https://github.com/xetorthio/ambora/issues/57)                                                             |
 
 ## Feature notes
 
@@ -52,10 +75,12 @@ temporary live changes and restoring authored defaults.
 
 ### F19 - Extend presets to music settings
 
-Deferred follow-up to Ambience Presets (Task 005) and Music Track
-Toggles (Task 005-B): consider allowing climate presets to capture
-music configuration such as enabled/disabled tracks and per-climate
-music volume alongside ambient layer settings.
+AI-proposed deferred follow-up to Ambience Presets (Task 005) and Music Track
+Toggles (Task 005-B) — not an inherited community contributor feature.
+Reassessed from Medium to Low priority: consider allowing climate presets to
+capture music configuration (such as enabled/disabled tracks and per-climate
+music volume) alongside ambient layer settings only if a concrete gameplay
+requirement emerges.
 
 ### F04 - Portable campaigns
 
@@ -188,16 +213,146 @@ YouTube volume responds to the mixer, but its audio bypasses
 the current Web Audio analysers. Investigate without weakening
 existing security safeguards. Do not display fabricated levels.
 
+### F21 / F22 / F23 - Climate organization
+
+Sources: [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #71](https://github.com/xetorthio/ambora/issues/71) (community proposals).
+
+- Groups should initially be considered purely organizational rather than playback entities.
+- Support collapsible categories, predictable ordering, stable climate positions across window sizes, and a compact list-view alternative to the existing card grid.
+- Consider scalability on both desktop and phone/tablet remote views.
+- Note: the upstream 16-climate limit has already been removed.
+
+### F24 - Individual audio relinking
+
+Source: [Issue #45](https://github.com/xetorthio/ambora/issues/45) (community proposal).
+
+- Extend the existing soundboard relink concept to individual missing music tracks and ambient clips.
+- Preserve asset identity, ordering, authored settings, and ambience preset references.
+- Reuse the native audio picker (F12) and media availability recovery mechanisms (Task 008-C-R1).
+- Inspect Elettrico's existing missing-media work before designing a new implementation.
+
+### F25 - Introductory music followed by shuffle
+
+Sources: [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #72](https://github.com/xetorthio/ambora/issues/72) (community proposals).
+
+- Support designated introductory tracks that play in order once, followed by a repeating shuffled playlist.
+- Consider interaction with existing Play once (F08), Loop, individual track enable/disable toggles (F20), climate snapshots, and per-climate track ordering (Task 008-B-R1).
+- Exact playback semantics remain undecided.
+
+### F26 - Mutually exclusive groups
+
+Source: [Issue #36](https://github.com/xetorthio/ambora/issues/36) (community proposal).
+
+- Starting one member automatically stops or fades out other members of the same group.
+- Examples: weather intensity, crowd activity, and environmental machinery.
+- Consider overlap with existing named ambience presets (F03).
+- Exact scope and transition rules remain undecided.
+
+### F27 - Waveform visualization
+
+Source: [Issue #36](https://github.com/xetorthio/ambora/issues/36) (community proposal).
+
+- Display the structure of the currently playing audio track alongside playback position.
+- Intended for pacing narration and dramatic scenes.
+- Local audio is the likely initial scope.
+- Do not display fabricated waveform data.
+
+### F28 / F29 / F30 - Tablet and dedicated remote views
+
+Sources: [Issue #36](https://github.com/xetorthio/ambora/issues/36), [Issue #73](https://github.com/xetorthio/ambora/issues/73), [Issue #75](https://github.com/xetorthio/ambora/issues/75) (community proposals).
+
+- Adapt remote layout to wider touchscreens and landscape orientation (F28).
+- Consider dedicated climate, soundboard, ambience, and mixer views for different devices (F29), plus expanded remote playback and individual volume controls (F30).
+- Preserve the existing lightweight browser remote architecture.
+- Coordinate with remote security hardening (T01).
+
+### F31 - Central reusable audio library
+
+Origin: owner and AI design discussion.
+
+- Reusable audio assets across campaigns and climates.
+- Potential tags, categories, search, preview, and duplicate detection.
+- Investigate reference ownership, backup portability (F04), and media relocation before implementation.
+
+### F32 - Automated transitions
+
+Origin: AI proposal.
+
+- Potential climate or preset changes triggered by timers, playback completion, or explicit cues.
+- Support prepared dramatic encounters without requiring constant manual intervention.
+- Exact trigger and transition architecture remains undecided.
+
+### F33 - Advanced soundscape relationships
+
+Origin: AI proposal, related to [Issue #36](https://github.com/xetorthio/ambora/issues/36).
+
+- Potential delayed responses, conditional triggers, mutually exclusive sounds, and gradual environmental changes.
+- Example: lightning followed by thunder, or a creature call followed by a response.
+- Avoid introducing unnecessary complexity into ordinary ambient layers.
+
+### F34 - Self-contained working campaign directories
+
+Source: [Issue #40](https://github.com/xetorthio/ambora/issues/40) (community proposal; deferred).
+
+- Each campaign would have its own `campaign.json` and media directory, referenced by an application-level registry.
+- Campaign-relative media paths and optional user-selected working directories.
+- Distinct from existing portable `.ambora.zip` export/import functionality (F04).
+- Requires careful migration, atomic persistence, and unavailable-directory handling; no concurrent editing or synchronization conflict resolution assumed.
+- Deferred because current portable backup, custom Collect Media destination (F09), and media library relocation (F04-C) already address most owner requirements.
+
+### F35 / F36 - External controllers and localization
+
+- **F35 (External MIDI/OSC controller integration)** — [Issue #73](https://github.com/xetorthio/ambora/issues/73) (community proposal, Low provisional priority, High complexity).
+- **F36 (Desktop and remote localization)** — [Issue #57](https://github.com/xetorthio/ambora/issues/57) (community proposal, Low provisional priority, Medium–high complexity).
+
 ## Deferred technical and release work
 
-| ID  | Item                                                | Status                  |
-| --- | --------------------------------------------------- | ----------------------- |
-| T01 | WebSocket, HTTP and remote interface hardening      | Deferred - Task 002-D3  |
-| T02 | Final security acceptance                           | Deferred - Task 002-E   |
-| T03 | Independent fork identity and Windows installer     | Deferred                |
-| T04 | Visible development application identity            | Deferred                |
-| T05 | Remaining development dependency advisories         | Reassess before release |
-| T06 | Outstanding platform-specific security verification | Deferred                |
+| ID  | Item                                                         | Priority | Status                                                                                                         |
+| --- | ------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------- |
+| T01 | WebSocket, HTTP and remote interface hardening               | High     | Deferred - Task 002-D3                                                                                         |
+| T02 | Final security acceptance                                    | High     | Deferred - Task 002-E                                                                                          |
+| T03 | Independent fork identity and Windows installer              | High     | Deferred (mandatory before packaging/release)                                                                  |
+| T04 | Visible development application identity                     | Low      | Deferred                                                                                                       |
+| T05 | Remaining development dependency advisories                  | Low      | Reassess before release                                                                                        |
+| T06 | Outstanding platform-specific security verification          | Medium   | Deferred                                                                                                       |
+| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Proposed — investigate before release ([Issue #84](https://github.com/xetorthio/ambora/issues/84))             |
+| T08 | Investigate potential memory growth during idle operation    | High     | Proposed — stability investigation before release ([Issue #85](https://github.com/xetorthio/ambora/issues/85)) |
+| T09 | Review remaining community architecture/security audit items | Medium   | Proposed — review during technical maintenance ([Issue #26](https://github.com/xetorthio/ambora/issues/26))    |
+
+### Technical & stability investigation notes
+
+#### T07 - Inconsistent ambient-to-music crossfade
+
+Source: [https://github.com/xetorthio/ambora/issues/84](https://github.com/xetorthio/ambora/issues/84) (High — investigate before release).
+
+- Targeted inspection of `src/renderer/src/audio/AudioEngine.ts` at commit `5eb3e92` confirmed that the ambient transition can use the configured climate crossfade duration while incoming music still uses the fixed one-second `FADE_IN_DURATION`.
+- Runtime reproduction and intended transition semantics must be established before changing the implementation.
+
+#### T08 - Potential memory growth during idle operation
+
+Source: [https://github.com/xetorthio/ambora/issues/85](https://github.com/xetorthio/ambora/issues/85) (High — stability investigation before release).
+
+- An upstream Linux user reported significant memory growth after approximately 23 hours of idle operation.
+- Our `AmbientEngine` and `SoundboardEngine` maintain decoded `AudioBuffer` caches without explicit memory budgets.
+- These observations do **not** establish that our Windows build exhibits the reported memory leak.
+- Investigate through controlled measurements rather than speculative refactoring.
+
+#### T09 - Additional community audit recommendations
+
+Source: [https://github.com/xetorthio/ambora/issues/26](https://github.com/xetorthio/ambora/issues/26) (review during technical maintenance and release preparation).
+
+Preserve the following topics for targeted review (cross-referenced with existing items rather than duplicated; much of the original audit overlaps work already completed in Tasks 001 and 002):
+
+- Remote pairing/authentication and protocol hardening (cross-reference **T01**, **T02**).
+- Decoded audio cache memory budgets (cross-reference **T08**).
+- User-facing diagnostic export.
+- Bounded resource and YouTube player lifecycles (cross-reference **T08**).
+- Remote synchronization and IPC churn reduction (cross-reference **F16**).
+- Cold-start performance measurement.
+- Platform-specific FFmpeg packaging verification (cross-reference **T03**, **T06**).
+- Incremental `AudioEngine` maintainability improvements where justified.
+
+Do not assume that historical audit findings still apply to our current implementation; verify against the current codebase before acting.
 
 Keep development access loopback-only until remote access
 safeguards have been addressed. Do not install fork builds
@@ -205,8 +360,9 @@ until application identity and production isolation are verified.
 
 ## Community contribution references
 
-- elettrico/feature/climate-card-controls
-- elettrico/feature/general-controls-and-mixer
+- Upstream repository: [https://github.com/xetorthio/ambora](https://github.com/xetorthio/ambora) (upstream `main` at `25ae39d`)
+- `elettrico/feature/climate-card-controls` ([PR #82](https://github.com/xetorthio/ambora/pull/82))
+- `elettrico/feature/general-controls-and-mixer` ([BRANCH_IMPLEMENTATIONS.md](https://github.com/elettrico/ambora/blob/feature/general-controls-and-mixer/docs/BRANCH_IMPLEMENTATIONS.md))
 
 Preserve contributor attribution when adapting implementations.
 
