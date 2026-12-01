@@ -1,5 +1,6 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { AMBORA_FILE_VERSION } from '../shared/exportTypes'
+import { isReservedPresetName, normalizePresetNameKey } from '../shared/ambientPresets'
 import {
   CAMPAIGN_LIMITS,
   VALID_AMBIENT_CLIP_ORDERS,
@@ -240,6 +241,80 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
           }
           if (!isFiniteNumber(clip.order)) {
             return `Export payload ambient clip[${cli}].order is invalid`
+          }
+        }
+      }
+    }
+
+    if (climate.ambientPresets !== undefined) {
+      if (!Array.isArray(climate.ambientPresets)) {
+        return `Export payload climate[${ci}].ambientPresets must be an array`
+      }
+      if (climate.ambientPresets.length > CAMPAIGN_LIMITS.maxAmbientPresetsPerClimate) {
+        return `Export payload climate[${ci}].ambientPresets exceeds maximum count`
+      }
+      const seenPresetNames = new Set<string>()
+      const layerCount = Array.isArray(climate.ambientLayers) ? climate.ambientLayers.length : 0
+
+      for (let pi = 0; pi < climate.ambientPresets.length; pi += 1) {
+        const preset = climate.ambientPresets[pi]
+        if (!isPlainObject(preset)) {
+          return `Export payload climate[${ci}].ambientPresets[${pi}] must be an object`
+        }
+        if (!isBoundedString(preset.name, CAMPAIGN_LIMITS.maxNameLength, false)) {
+          return `Export payload climate[${ci}].ambientPresets[${pi}].name is invalid`
+        }
+        if (isReservedPresetName(preset.name)) {
+          return `Export payload climate[${ci}].ambientPresets[${pi}].name cannot be "Default"`
+        }
+        const nameKey = normalizePresetNameKey(preset.name)
+        if (seenPresetNames.has(nameKey)) {
+          return `Export payload climate[${ci}].ambientPresets[${pi}].name is duplicated`
+        }
+        seenPresetNames.add(nameKey)
+
+        if (!Array.isArray(preset.layers)) {
+          return `Export payload climate[${ci}].ambientPresets[${pi}].layers must be an array`
+        }
+        if (preset.layers.length > CAMPAIGN_LIMITS.maxAmbientLayersPerClimate) {
+          return `Export payload climate[${ci}].ambientPresets[${pi}].layers exceeds maximum count`
+        }
+        for (let pli = 0; pli < preset.layers.length; pli += 1) {
+          const entry = preset.layers[pli]
+          if (!isPlainObject(entry)) {
+            return `Export payload ambient preset layer[${pli}] must be an object`
+          }
+          if (
+            typeof entry.layerIndex !== 'number' ||
+            !Number.isInteger(entry.layerIndex) ||
+            entry.layerIndex < 0 ||
+            entry.layerIndex >= layerCount
+          ) {
+            return `Export payload ambient preset layer[${pli}].layerIndex is invalid`
+          }
+          if (typeof entry.enabled !== 'boolean') {
+            return `Export payload ambient preset layer[${pli}].enabled is invalid`
+          }
+          if (!isFiniteNumber(entry.volume)) {
+            return `Export payload ambient preset layer[${pli}].volume is invalid`
+          }
+          if (
+            typeof entry.mode !== 'string' ||
+            !VALID_AMBIENT_MODES.has(entry.mode as 'loop' | 'random' | 'oneshot')
+          ) {
+            return `Export payload ambient preset layer[${pli}].mode is invalid`
+          }
+          if (!isFiniteNumber(entry.minDelaySec) || !isFiniteNumber(entry.maxDelaySec)) {
+            return `Export payload ambient preset layer[${pli}] delay bounds are invalid`
+          }
+          if (!isOptionalFiniteNumber(entry.pitchVariation)) {
+            return `Export payload ambient preset layer[${pli}].pitchVariation is invalid`
+          }
+          if (
+            typeof entry.clipOrder !== 'string' ||
+            !VALID_AMBIENT_CLIP_ORDERS.has(entry.clipOrder as 'shuffle' | 'random' | 'sequential')
+          ) {
+            return `Export payload ambient preset layer[${pli}].clipOrder is invalid`
           }
         }
       }

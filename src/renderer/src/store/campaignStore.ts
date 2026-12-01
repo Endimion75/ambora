@@ -3,6 +3,8 @@ import { toast } from 'sonner'
 import type {
   AmbientClip,
   AmbientLayer,
+  AmbientLayerPresetSettings,
+  AmbientPreset,
   Campaign,
   CollectCampaignMediaResult,
   CollectMediaProgress,
@@ -14,7 +16,20 @@ import type {
 import { DEFAULTS, CLIMATE_COLORS, CLIMATE_ICONS, AMBIENT_DEFAULTS } from '@/lib/constants'
 import { AmbientEngine } from '@/audio/AmbientEngine'
 import { clampPitchVariation } from '@/audio/playbackVariation'
-import { validateCampaignsForPersistence } from '../../../shared/campaignValidation'
+import { useAmbientPresetStore } from '@/store/ambientPresetStore'
+import {
+  CAMPAIGN_LIMITS,
+  validateCampaignsForPersistence,
+} from '../../../shared/campaignValidation'
+import {
+  extractLayerPresetSettings,
+  mergeLayerPresetSettings,
+  validateAmbientPresetName,
+} from '../../../shared/ambientPresets'
+
+export type SaveAmbientPresetResult =
+  | { ok: true; preset: AmbientPreset; updated: boolean }
+  | { ok: false; error: string; existingPreset?: AmbientPreset }
 
 interface CampaignStore {
   campaigns: Campaign[]
@@ -98,6 +113,16 @@ interface CampaignStore {
    * from decoding the file, which is shared across clips and campaigns.
    */
   fillAmbientClipDurations: (localFilePath: string, duration: number) => void
+
+  // Ambient preset CRUD
+  saveAmbientPreset: (
+    campaignId: string,
+    climateId: string,
+    name: string,
+    layers: Record<string, AmbientLayerPresetSettings>,
+    options?: { allowOverwrite?: boolean },
+  ) => SaveAmbientPresetResult
+  deleteAmbientPreset: (campaignId: string, climateId: string, presetId: string) => void
 
   // Campaign soundboard CRUD
   addSoundboardSound: (
@@ -199,6 +224,19 @@ function mapLayer(
   }
 }
 
+function normalizePresetLayers(
+  layers: Record<string, AmbientLayerPresetSettings>,
+): Record<string, AmbientLayerPresetSettings> {
+  const normalized: Record<string, AmbientLayerPresetSettings> = {}
+  for (const [layerId, settings] of Object.entries(layers)) {
+    normalized[layerId] =
+      settings.pitchVariation === undefined
+        ? settings
+        : { ...settings, pitchVariation: clampPitchVariation(settings.pitchVariation) }
+  }
+  return normalized
+}
+
 function normalizePitchVariation(campaign: Campaign): Campaign {
   return {
     ...campaign,
@@ -220,6 +258,14 @@ function normalizePitchVariation(campaign: Campaign): Campaign {
                 ? layer
                 : { ...layer, pitchVariation: clampPitchVariation(layer.pitchVariation) },
             ),
+          }
+        : {}),
+      ...(climate.ambientPresets
+        ? {
+            ambientPresets: climate.ambientPresets.map((preset) => ({
+              ...preset,
+              layers: normalizePresetLayers(preset.layers),
+            })),
           }
         : {}),
     })),
@@ -282,6 +328,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   loadCampaigns: async () => {
     const result = await window.api.getCampaigns()
     const campaigns = result.campaigns.map(normalizePitchVariation)
+    useAmbientPresetStore.getState().resetAll()
     set({ campaigns, isLoaded: true })
     return { ...result, campaigns }
   },
@@ -323,6 +370,10 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   deleteCampaign: (id) => {
+    const deleted = get().campaigns.find((c) => c.id === id)
+    if (deleted) {
+      useAmbientPresetStore.getState().clearClimates(deleted.climates.map((cl) => cl.id))
+    }
     const campaigns = get().campaigns.filter((c) => c.id !== id)
     const activeCampaignId = get().activeCampaignId === id ? null : get().activeCampaignId
     set({ campaigns, activeCampaignId })
@@ -398,6 +449,35 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
     const source = sourceIndex >= 0 ? campaign?.climates[sourceIndex] : undefined
     if (!campaign || !source) return null
 
+    const layerIdMap = new Map<string, string>()
+    const duplicatedLayers = source.ambientLayers?.map((layer) => {
+      const nextId = crypto.randomUUID()
+      layerIdMap.set(layer.id, nextId)
+      return {
+        ...layer,
+        id: nextId,
+        clips: layer.clips.map((clip) => ({
+          ...clip,
+          id: crypto.randomUUID(),
+        })),
+      }
+    })
+
+    const duplicatedPresets = source.ambientPresets?.map((preset) => {
+      const remappedLayers: Record<string, AmbientLayerPresetSettings> = {}
+      for (const [oldLayerId, settings] of Object.entries(preset.layers)) {
+        const newLayerId = layerIdMap.get(oldLayerId)
+        if (newLayerId) {
+          remappedLayers[newLayerId] = { ...settings }
+        }
+      }
+      return {
+        ...preset,
+        id: crypto.randomUUID(),
+        layers: remappedLayers,
+      }
+    })
+
     const duplicate: Climate = {
       ...source,
       id: crypto.randomUUID(),
@@ -407,14 +487,10 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
         ...track,
         id: crypto.randomUUID(),
       })),
-      ambientLayers: source.ambientLayers?.map((layer) => ({
-        ...layer,
-        id: crypto.randomUUID(),
-        clips: layer.clips.map((clip) => ({
-          ...clip,
-          id: crypto.randomUUID(),
-        })),
-      })),
+      ambientLayers: duplicatedLayers,
+      ...(duplicatedPresets && duplicatedPresets.length > 0
+        ? { ambientPresets: duplicatedPresets }
+        : { ambientPresets: undefined }),
       order: sourceIndex + 1,
     }
 
@@ -452,6 +528,7 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   deleteClimate: (campaignId, climateId) => {
+    useAmbientPresetStore.getState().clearClimates([climateId])
     const campaigns = get().campaigns.map((c) =>
       c.id === campaignId
         ? {
@@ -628,11 +705,22 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   deleteAmbientLayer: (campaignId, climateId, layerId) => {
+    useAmbientPresetStore.getState().pruneDeletedLayer(climateId, layerId)
     const campaigns = mapClimate(get().campaigns, campaignId, climateId, (cl) => ({
       ...cl,
       ambientLayers: layersOf(cl)
         .filter((l) => l.id !== layerId)
         .map((l, i) => ({ ...l, order: i })),
+      ...(cl.ambientPresets
+        ? {
+            ambientPresets: cl.ambientPresets.map((preset) => {
+              if (!(layerId in preset.layers)) return preset
+              const nextLayers = { ...preset.layers }
+              delete nextLayers[layerId]
+              return { ...preset, layers: nextLayers }
+            }),
+          }
+        : {}),
     }))
     set({ campaigns })
     persist(campaigns)
@@ -725,6 +813,112 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
     // Every decode would otherwise rewrite the whole campaign list and republish
     // it to the phone, even when nothing was missing.
     if (!changed) return
+    set({ campaigns })
+    persist(campaigns)
+  },
+
+  saveAmbientPreset: (campaignId, climateId, name, layers, options) => {
+    const campaign = get().campaigns.find((c) => c.id === campaignId)
+    const climate = campaign?.climates.find((cl) => cl.id === climateId)
+    if (!climate) {
+      return { ok: false, error: 'Climate not found' }
+    }
+
+    const existingPresets = climate.ambientPresets ?? []
+    const validation = validateAmbientPresetName(
+      name,
+      existingPresets,
+      CAMPAIGN_LIMITS.maxNameLength,
+    )
+    if (
+      validation.status === 'empty' ||
+      validation.status === 'reserved' ||
+      validation.status === 'too-long' ||
+      validation.status === 'case-conflict'
+    ) {
+      return {
+        ok: false,
+        error: validation.error,
+        ...(validation.status === 'case-conflict' ? { existingPreset: validation.existing } : {}),
+      }
+    }
+
+    if (validation.status === 'existing' && !options?.allowOverwrite) {
+      return {
+        ok: false,
+        error: `Preset "${validation.existing.name}" already exists`,
+        existingPreset: validation.existing,
+      }
+    }
+
+    if (
+      validation.status === 'new' &&
+      existingPresets.length >= CAMPAIGN_LIMITS.maxAmbientPresetsPerClimate
+    ) {
+      return {
+        ok: false,
+        error: `A climate can have at most ${String(CAMPAIGN_LIMITS.maxAmbientPresetsPerClimate)} presets`,
+      }
+    }
+
+    // Only capture settings for layers that actually exist on this climate, so
+    // stale layer ids can never be persisted into a saved preset.
+    const sanitizedLayers: Record<string, AmbientLayerPresetSettings> = {}
+    for (const layer of layersOf(climate)) {
+      const provided = layers[layer.id]
+      const base = extractLayerPresetSettings(layer)
+      sanitizedLayers[layer.id] = provided ? mergeLayerPresetSettings(base, provided) : base
+    }
+
+    let savedPreset: AmbientPreset
+    let updated: boolean
+
+    if (validation.status === 'existing') {
+      savedPreset = {
+        ...validation.existing,
+        layers: sanitizedLayers,
+      }
+      updated = true
+    } else {
+      savedPreset = {
+        id: crypto.randomUUID(),
+        name: validation.name,
+        layers: sanitizedLayers,
+      }
+      updated = false
+    }
+
+    const campaigns = mapClimate(get().campaigns, campaignId, climateId, (cl) => {
+      const currentPresets = cl.ambientPresets ?? []
+      return {
+        ...cl,
+        ambientPresets: updated
+          ? currentPresets.map((p) => (p.id === savedPreset.id ? savedPreset : p))
+          : [...currentPresets, savedPreset],
+      }
+    })
+    set({ campaigns })
+    persist(campaigns)
+    return { ok: true, preset: savedPreset, updated }
+  },
+
+  deleteAmbientPreset: (campaignId, climateId, presetId) => {
+    const campaign = get().campaigns.find((c) => c.id === campaignId)
+    const climate = campaign?.climates.find((cl) => cl.id === climateId)
+    if (!climate?.ambientPresets?.some((p) => p.id === presetId)) return
+
+    const presetStore = useAmbientPresetStore.getState()
+    if (presetStore.sessions[climateId]?.selectedPresetId === presetId) {
+      presetStore.selectPreset(climateId, null)
+    }
+
+    const campaigns = mapClimate(get().campaigns, campaignId, climateId, (cl) => {
+      const remaining = (cl.ambientPresets ?? []).filter((p) => p.id !== presetId)
+      return {
+        ...cl,
+        ambientPresets: remaining.length > 0 ? remaining : undefined,
+      }
+    })
     set({ campaigns })
     persist(campaigns)
   },

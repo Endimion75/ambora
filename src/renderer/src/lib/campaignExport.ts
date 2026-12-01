@@ -1,6 +1,8 @@
 import type {
   AmbientClip,
   AmbientLayer,
+  AmbientLayerPresetSettings,
+  AmbientPreset,
   Campaign,
   Climate,
   SoundboardSound,
@@ -10,12 +12,15 @@ import type {
   AmboraExportFile,
   ExportedAmbientClip,
   ExportedAmbientLayer,
+  ExportedAmbientPreset,
+  ExportedAmbientPresetLayer,
   ExportedCampaign,
   ExportedClimate,
   ExportedTrack,
   ExportedSoundboardSound,
 } from '../../../shared/exportTypes'
 import { AMBORA_FILE_VERSION } from '../../../shared/exportTypes'
+import { isReservedPresetName, normalizePresetNameKey } from '../../../shared/ambientPresets'
 import {
   CAMPAIGN_LIMITS,
   assertJsonSerializable,
@@ -83,6 +88,35 @@ function exportAmbientLayer(layer: AmbientLayer): ExportedAmbientLayer {
   }
 }
 
+function exportAmbientPresets(
+  presets: readonly AmbientPreset[],
+  layers: readonly AmbientLayer[],
+): ExportedAmbientPreset[] {
+  const layerIndexById = new Map(layers.map((layer, index) => [layer.id, index]))
+  return presets.map((preset) => {
+    const exportedLayers: ExportedAmbientPresetLayer[] = []
+    for (const [layerId, settings] of Object.entries(preset.layers)) {
+      const layerIndex = layerIndexById.get(layerId)
+      if (layerIndex === undefined) continue
+      exportedLayers.push({
+        layerIndex,
+        enabled: settings.enabled,
+        volume: settings.volume,
+        mode: settings.mode,
+        minDelaySec: settings.minDelaySec,
+        maxDelaySec: settings.maxDelaySec,
+        pitchVariation: clampPitchVariation(settings.pitchVariation),
+        clipOrder: settings.clipOrder,
+      })
+    }
+    exportedLayers.sort((a, b) => a.layerIndex - b.layerIndex)
+    return {
+      name: preset.name,
+      layers: exportedLayers,
+    }
+  })
+}
+
 function exportClimate(climate: Climate): ExportedClimate {
   const exported: ExportedClimate = {
     name: climate.name,
@@ -97,6 +131,10 @@ function exportClimate(climate: Climate): ExportedClimate {
   const layers = climate.ambientLayers ?? []
   if (layers.length > 0) {
     exported.ambientLayers = layers.map(exportAmbientLayer)
+  }
+  const presets = climate.ambientPresets ?? []
+  if (presets.length > 0) {
+    exported.ambientPresets = exportAmbientPresets(presets, layers)
   }
   return exported
 }
@@ -453,6 +491,114 @@ export function deserializeCampaignFromImport(
         )
       }
 
+      const ambientPresets: AmbientPreset[] = []
+      if (cl.ambientPresets !== undefined && !Array.isArray(cl.ambientPresets)) {
+        return { success: false, error: 'Invalid file: ambient presets must be a list' }
+      }
+      if (Array.isArray(cl.ambientPresets)) {
+        if (cl.ambientPresets.length > CAMPAIGN_LIMITS.maxAmbientPresetsPerClimate) {
+          return {
+            success: false,
+            error: `Invalid file: too many ambient presets in climate "${climateName}"`,
+          }
+        }
+        const seenPresetNames = new Set<string>()
+        for (const rawPreset of cl.ambientPresets) {
+          if (!isPlainObject(rawPreset)) {
+            return { success: false, error: 'Invalid file: malformed ambient preset entry' }
+          }
+          if (typeof rawPreset.name !== 'string' || !rawPreset.name.trim()) {
+            return { success: false, error: 'Invalid file: ambient preset has no name' }
+          }
+          const presetName = rawPreset.name.trim()
+          if (presetName.length > CAMPAIGN_LIMITS.maxNameLength) {
+            return {
+              success: false,
+              error: `Invalid file: ambient preset name exceeds ${String(CAMPAIGN_LIMITS.maxNameLength)} characters`,
+            }
+          }
+          if (isReservedPresetName(presetName)) {
+            return {
+              success: false,
+              error: 'Invalid file: ambient preset cannot use the reserved name "Default"',
+            }
+          }
+          const nameKey = normalizePresetNameKey(presetName)
+          if (seenPresetNames.has(nameKey)) {
+            return {
+              success: false,
+              error: `Invalid file: duplicate ambient preset name "${presetName}" in climate "${climateName}"`,
+            }
+          }
+          seenPresetNames.add(nameKey)
+
+          if (rawPreset.layers !== undefined && !Array.isArray(rawPreset.layers)) {
+            return {
+              success: false,
+              error: 'Invalid file: ambient preset layers must be a list',
+            }
+          }
+
+          const mappedLayers: Record<string, AmbientLayerPresetSettings> = {}
+          if (Array.isArray(rawPreset.layers)) {
+            if (rawPreset.layers.length > CAMPAIGN_LIMITS.maxAmbientLayersPerClimate) {
+              return {
+                success: false,
+                error: 'Invalid file: too many layer overrides in ambient preset',
+              }
+            }
+            for (const rawEntry of rawPreset.layers) {
+              if (!isPlainObject(rawEntry)) {
+                return {
+                  success: false,
+                  error: 'Invalid file: malformed ambient preset layer entry',
+                }
+              }
+              const idx = rawEntry.layerIndex
+              if (
+                typeof idx !== 'number' ||
+                !Number.isInteger(idx) ||
+                idx < 0 ||
+                idx >= ambientLayers.length
+              ) {
+                continue
+              }
+              const targetLayer = ambientLayers[idx]
+              const minDelaySec = finiteNumberOr(rawEntry.minDelaySec, targetLayer.minDelaySec)
+              const rawMaxDelay = finiteNumberOr(rawEntry.maxDelaySec, targetLayer.maxDelaySec)
+              mappedLayers[targetLayer.id] = {
+                enabled:
+                  typeof rawEntry.enabled === 'boolean' ? rawEntry.enabled : targetLayer.enabled,
+                volume: clampVolume(rawEntry.volume, targetLayer.volume),
+                mode:
+                  rawEntry.mode === 'loop' ||
+                  rawEntry.mode === 'random' ||
+                  rawEntry.mode === 'oneshot'
+                    ? rawEntry.mode
+                    : targetLayer.mode,
+                minDelaySec,
+                maxDelaySec: Math.max(minDelaySec, rawMaxDelay),
+                pitchVariation: clampPitchVariation(
+                  optionalFiniteNumber(rawEntry.pitchVariation) ?? targetLayer.pitchVariation,
+                ),
+                clipOrder:
+                  rawEntry.clipOrder === 'shuffle' ||
+                  rawEntry.clipOrder === 'random' ||
+                  rawEntry.clipOrder === 'sequential'
+                    ? rawEntry.clipOrder
+                    : targetLayer.clipOrder,
+              }
+            }
+          }
+
+          ambientPresets.push({
+            id: crypto.randomUUID(),
+            name: presetName,
+            layers: mappedLayers,
+          })
+        }
+      }
+
       climates.push({
         id: crypto.randomUUID(),
         name: climateName,
@@ -466,6 +612,7 @@ export function deserializeCampaignFromImport(
         ...(cl.musicVolume !== undefined ? { musicVolume: clampVolume(cl.musicVolume, 100) } : {}),
         tracks,
         ...(ambientLayers.length > 0 ? { ambientLayers } : {}),
+        ...(ambientPresets.length > 0 ? { ambientPresets } : {}),
       })
     }
   }

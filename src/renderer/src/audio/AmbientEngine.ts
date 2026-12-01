@@ -555,6 +555,108 @@ export class AmbientEngine {
     }
   }
 
+  /**
+   * Apply a newly selected preset (or Default) to the active climate stack.
+   *
+   * - No-op when `climateId` is not the active stack (never starts playback on
+   *   an inactive climate).
+   * - Unchanged layers continue playing uninterrupted.
+   * - Enabled/volume changes use smooth gain transitions (`toggleFadeSec`).
+   * - Mode or clip-set changes re-arm only the affected layer.
+   * - Delay, pitch, and clip-order changes apply on subsequent schedules.
+   */
+  applyPresetLayers(climateId: string, layers: readonly AmbientLayer[]): void {
+    const stack = this.stack
+    if (!stack || stack.disposed || stack.climateId !== climateId) return
+
+    const sorted = [...layers].sort((a, b) => a.order - b.order)
+    const seen = new Set<string>()
+    const store = useAudioStore.getState()
+    const runtime: Record<string, AmbientLayerRuntime> = {}
+    const fade = stack.running ? AMBIENT_DEFAULTS.toggleFadeSec : 0
+
+    for (const layer of sorted) {
+      seen.add(layer.id)
+      const clampedVolume = Math.max(0, Math.min(100, layer.volume))
+      const existing = stack.layers.get(layer.id)
+
+      if (!existing) {
+        const live = this.createLiveLayer(stack, { ...layer, volume: clampedVolume })
+        stack.layers.set(layer.id, live)
+        runtime[layer.id] = { enabled: layer.enabled, volume: clampedVolume }
+        this.preload([layer])
+        this.armLayer(stack, live)
+        continue
+      }
+
+      const nextKey = structuralKeyOf(layer)
+      existing.layer = layer
+
+      if (nextKey !== existing.structuralKey) {
+        existing.structuralKey = nextKey
+        existing.selector.reset()
+        this.clearTimer(existing)
+        this.stopLayerSources(existing)
+        existing.isFirstFire = true
+        existing.enabled = layer.enabled
+        existing.volume = clampedVolume
+        this.ramp(existing.gain.gain, layer.enabled ? clampedVolume / 100 : 0, fade)
+        if (layer.enabled) {
+          this.preload([layer])
+          this.armLayer(stack, existing)
+        }
+        runtime[layer.id] = { enabled: layer.enabled, volume: clampedVolume }
+        continue
+      }
+
+      const wasEnabled = existing.enabled
+      const wasVolume = existing.volume
+      existing.enabled = layer.enabled
+      existing.volume = clampedVolume
+
+      if (!wasEnabled && layer.enabled) {
+        this.ramp(existing.gain.gain, clampedVolume / 100, fade)
+        existing.isFirstFire = true
+        this.preload([layer])
+        this.armLayer(stack, existing)
+      } else if (wasEnabled && !layer.enabled) {
+        this.ramp(existing.gain.gain, 0, fade)
+        this.clearTimer(existing)
+        if (stack.running && fade > 0) {
+          setTimeout(
+            () => {
+              if (!existing.enabled) this.stopLayerSources(existing)
+            },
+            fade * 1000 + 50,
+          )
+        } else {
+          this.stopLayerSources(existing)
+        }
+      } else if (layer.enabled && wasVolume !== clampedVolume) {
+        this.ramp(existing.gain.gain, clampedVolume / 100, fade)
+      }
+
+      const previousRuntime = store.ambientRuntime[layer.id]
+      runtime[layer.id] = {
+        ...(previousRuntime ?? {}),
+        enabled: layer.enabled,
+        volume: clampedVolume,
+      }
+    }
+
+    for (const [layerId, live] of [...stack.layers]) {
+      if (seen.has(layerId)) continue
+      this.clearTimer(live)
+      this.stopLayerSources(live)
+      live.gain.disconnect()
+      stack.layers.delete(layerId)
+    }
+
+    if (!sameRuntime(store.ambientRuntime, runtime)) {
+      store.setAmbientRuntime(runtime)
+    }
+  }
+
   // ── Runtime controls ─────────────────────────────────────────────────────
 
   setLayerEnabled(layerId: string, enabled: boolean): void {
@@ -583,7 +685,7 @@ export class AmbientEngine {
     }
   }
 
-  setLayerVolume(layerId: string, volume: number): void {
+  setLayerVolume(layerId: string, volume: number, fadeSec = 0): void {
     const clamped = Math.max(0, Math.min(100, volume))
     useAudioStore.getState().setAmbientLayerVolume(layerId, clamped)
 
@@ -591,7 +693,7 @@ export class AmbientEngine {
     if (!live) return
     live.volume = clamped
     if (live.enabled) {
-      this.ramp(live.gain.gain, clamped / 100, 0)
+      this.ramp(live.gain.gain, clamped / 100, fadeSec)
     }
   }
 

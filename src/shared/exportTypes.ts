@@ -39,6 +39,22 @@ export interface ExportedAmbientLayer {
   clips: ExportedAmbientClip[]
 }
 
+export interface ExportedAmbientPresetLayer {
+  layerIndex: number
+  enabled: boolean
+  volume: number
+  mode: 'loop' | 'random' | 'oneshot'
+  minDelaySec: number
+  maxDelaySec: number
+  pitchVariation?: number
+  clipOrder: 'shuffle' | 'random' | 'sequential'
+}
+
+export interface ExportedAmbientPreset {
+  name: string
+  layers: ExportedAmbientPresetLayer[]
+}
+
 export interface ExportedClimate {
   name: string
   remoteLabel?: string
@@ -49,6 +65,7 @@ export interface ExportedClimate {
   musicVolume?: number
   tracks: ExportedTrack[]
   ambientLayers?: ExportedAmbientLayer[]
+  ambientPresets?: ExportedAmbientPreset[]
 }
 
 export interface ExportedCampaign {

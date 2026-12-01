@@ -48,12 +48,43 @@ export interface Climate {
    * treat `undefined` as an empty list everywhere.
    */
   ambientLayers?: AmbientLayer[]
+  /**
+   * Optional named ambience presets for this climate. Omitted or empty when
+   * only the authored Default configuration exists.
+   */
+  ambientPresets?: AmbientPreset[]
 }
 
 export type AmbientMode = 'loop' | 'random' | 'oneshot'
 
 /** How a layer picks its next clip when it has more than one. */
 export type AmbientClipOrder = 'shuffle' | 'random' | 'sequential'
+
+/**
+ * Configurable, non-structural playback parameters captured for a single
+ * ambient layer inside a named preset. Kept flat and extensible so future
+ * modes and layer parameters can be added without redesigning preset storage.
+ */
+export interface AmbientLayerPresetSettings {
+  enabled: boolean
+  volume: number
+  mode: AmbientMode
+  minDelaySec: number
+  maxDelaySec: number
+  pitchVariation?: number
+  clipOrder: AmbientClipOrder
+}
+
+/**
+ * Named ambience variation belonging to a single climate. References layers by
+ * stable `AmbientLayer.id`; any layer omitted from `layers` inherits its
+ * authored Default configuration.
+ */
+export interface AmbientPreset {
+  id: string
+  name: string
+  layers: Record<string, AmbientLayerPresetSettings>
+}
 
 /**
  * Ambient clips are local files only. YouTube can't deliver short overlapping

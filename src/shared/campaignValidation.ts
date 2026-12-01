@@ -9,6 +9,7 @@ import type {
   SoundboardSound,
   Track,
 } from './types'
+import { isReservedPresetName, normalizePresetNameKey } from './ambientPresets'
 
 /**
  * Shared justified persistence & structural limits for campaign data across
@@ -30,6 +31,7 @@ export const CAMPAIGN_LIMITS = {
   maxClimatesPerCampaign: 200,
   maxTracksPerClimate: 2_000,
   maxAmbientLayersPerClimate: 64,
+  maxAmbientPresetsPerClimate: 64,
   maxClipsPerAmbientLayer: 1_000,
   maxSoundboardPerCampaign: 500,
   maxTotalMediaEntries: 50_000,
@@ -315,6 +317,55 @@ function validateAmbientLayer(
   return null
 }
 
+function validateAmbientPresetLayerSettings(raw: unknown, path: string): string | null {
+  if (!isPlainObject(raw)) return `${path} must be an object`
+  if (typeof raw.enabled !== 'boolean') return `${path}.enabled must be a boolean`
+  if (!isFiniteNumber(raw.volume)) return `${path}.volume must be a finite number`
+  if (typeof raw.mode !== 'string' || !VALID_AMBIENT_MODES.has(raw.mode as AmbientMode)) {
+    return `${path}.mode is invalid`
+  }
+  if (!isFiniteNumber(raw.minDelaySec)) return `${path}.minDelaySec must be a finite number`
+  if (!isFiniteNumber(raw.maxDelaySec)) return `${path}.maxDelaySec must be a finite number`
+  if (!isOptionalFiniteNumber(raw.pitchVariation)) {
+    return `${path}.pitchVariation must be a finite number`
+  }
+  if (
+    typeof raw.clipOrder !== 'string' ||
+    !VALID_AMBIENT_CLIP_ORDERS.has(raw.clipOrder as AmbientClipOrder)
+  ) {
+    return `${path}.clipOrder is invalid`
+  }
+  return null
+}
+
+function validateAmbientPreset(raw: unknown, path: string, seenNames: Set<string>): string | null {
+  if (!isPlainObject(raw)) return `${path} must be an object`
+  if (!isValidId(raw.id)) return `${path}.id must be a non-empty string`
+  if (!isBoundedString(raw.name, CAMPAIGN_LIMITS.maxNameLength, false)) {
+    return `${path}.name must be a non-empty string (maximum ${CAMPAIGN_LIMITS.maxNameLength} characters)`
+  }
+  if (isReservedPresetName(raw.name)) {
+    return `${path}.name cannot use the reserved name "Default"`
+  }
+  const nameKey = normalizePresetNameKey(raw.name)
+  if (seenNames.has(nameKey)) {
+    return `${path}.name duplicates another preset name in the same climate`
+  }
+  seenNames.add(nameKey)
+
+  if (!isPlainObject(raw.layers)) return `${path}.layers must be an object`
+  const entries = Object.entries(raw.layers)
+  if (entries.length > CAMPAIGN_LIMITS.maxAmbientLayersPerClimate) {
+    return `${path}.layers exceeds maximum limit (${CAMPAIGN_LIMITS.maxAmbientLayersPerClimate})`
+  }
+  for (const [layerId, settings] of entries) {
+    if (!isValidId(layerId)) return `${path}.layers contains an invalid layer id`
+    const err = validateAmbientPresetLayerSettings(settings, `${path}.layers[${layerId}]`)
+    if (err) return err
+  }
+  return null
+}
+
 function validateClimate(
   raw: unknown,
   path: string,
@@ -365,6 +416,22 @@ function validateClimate(
         raw.ambientLayers[i] as AmbientLayer,
         `${path}.ambientLayers[${i}]`,
         budget,
+      )
+      if (err) return err
+    }
+  }
+
+  if (raw.ambientPresets !== undefined) {
+    if (!Array.isArray(raw.ambientPresets)) return `${path}.ambientPresets must be an array`
+    if (raw.ambientPresets.length > CAMPAIGN_LIMITS.maxAmbientPresetsPerClimate) {
+      return `${path}.ambientPresets exceeds maximum limit (${CAMPAIGN_LIMITS.maxAmbientPresetsPerClimate})`
+    }
+    const seenPresetNames = new Set<string>()
+    for (let i = 0; i < raw.ambientPresets.length; i += 1) {
+      const err = validateAmbientPreset(
+        raw.ambientPresets[i],
+        `${path}.ambientPresets[${i}]`,
+        seenPresetNames,
       )
       if (err) return err
     }

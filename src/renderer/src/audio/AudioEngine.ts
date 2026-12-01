@@ -26,6 +26,7 @@ import {
 } from './audioContext'
 import { audioLog, extOf } from './audioLog'
 import { useAudioStore } from '@/store/audioStore'
+import { useAmbientPresetStore } from '@/store/ambientPresetStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import type { Climate, Track } from '@/lib/types'
 
@@ -898,7 +899,7 @@ export class AudioEngine {
       // Coming from an ambient-only scene there is a live ambient stack to swap
       // out, so use the scene crossfade rather than the short cold-start fade.
       this.ambient.startClimate(
-        climate,
+        useAmbientPresetStore.getState().resolveClimate(climate),
         previousState === 'ambient' ? climate.crossfadeDuration : FADE_IN_DURATION,
       )
 
@@ -963,7 +964,7 @@ export class AudioEngine {
 
       // Ambient rides the same crossfade as the music: the outgoing climate's
       // layers fade out while the incoming climate's fade in.
-      this.ambient.startClimate(climate, duration)
+      this.ambient.startClimate(useAmbientPresetStore.getState().resolveClimate(climate), duration)
 
       this.stopYouTubeAGC()
       const loaded = await this.loadAndPlayOnChannel(inChannel, track, startPositionSec, mySeq)
@@ -1104,7 +1105,7 @@ export class AudioEngine {
       useAudioStore.getState().clearAllFadeAnimations()
     }, durationMs)
 
-    this.ambient.startClimate(climate, duration)
+    this.ambient.startClimate(useAmbientPresetStore.getState().resolveClimate(climate), duration)
   }
 
   async nextTrack(): Promise<void> {

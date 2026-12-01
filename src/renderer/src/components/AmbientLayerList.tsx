@@ -3,6 +3,7 @@ import { Plus, Upload, Waves } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { AmbientLayerRow } from '@/components/AmbientLayerRow'
+import { useAmbientPresetStore } from '@/store/ambientPresetStore'
 import { useCampaignStore } from '@/store/campaignStore'
 import { ACCEPTED_AUDIO_EXTENSIONS, AMBIENT_DEFAULTS } from '@/lib/constants'
 import {
@@ -12,7 +13,8 @@ import {
   type DropPosition,
 } from '@/lib/reorderItems'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
-import type { Campaign, Climate } from '@/lib/types'
+import type { AmbientLayerPresetSettings, Campaign, Climate } from '@/lib/types'
+import { resolveAmbientLayersWithPreset } from '../../../shared/ambientPresets'
 
 /** "wind-howling-loop.wav" → "wind-howling-loop" */
 function nameFromFile(fileName: string): string {
@@ -27,7 +29,10 @@ interface AmbientLayerListProps {
 
 export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): React.JSX.Element {
   const createAmbientLayer = useCampaignStore((s) => s.createAmbientLayer)
+  const updateAmbientLayer = useCampaignStore((s) => s.updateAmbientLayer)
   const reorderAmbientLayers = useCampaignStore((s) => s.reorderAmbientLayers)
+  const presetSession = useAmbientPresetStore((s) => s.sessions[climate.id])
+  const updateDraftLayer = useAmbientPresetStore((s) => s.updateDraftLayer)
   const [isDragOver, setIsDragOver] = useState(false)
   const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{
@@ -40,7 +45,26 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
   } | null>(null)
   const gripRefs = useRef(new Map<string, HTMLButtonElement>())
 
-  const layers = [...(climate.ambientLayers ?? [])].sort((a, b) => a.order - b.order)
+  const selectedPresetId =
+    presetSession?.selectedPresetId &&
+    climate.ambientPresets?.some((preset) => preset.id === presetSession.selectedPresetId)
+      ? presetSession.selectedPresetId
+      : null
+
+  const layers = [
+    ...resolveAmbientLayersWithPreset(climate, selectedPresetId, presetSession?.draftLayers),
+  ].sort((a, b) => a.order - b.order)
+
+  function handleUpdateLayerSettings(
+    layerId: string,
+    updates: Partial<AmbientLayerPresetSettings>,
+  ): void {
+    if (selectedPresetId === null) {
+      updateAmbientLayer(campaign.id, climate.id, layerId, updates)
+    } else {
+      updateDraftLayer(climate, layerId, updates)
+    }
+  }
   const atLimit = layers.length >= AMBIENT_DEFAULTS.maxLayers
   const copyTargets = campaign.climates
     .filter((cl) => cl.id !== climate.id)
@@ -205,6 +229,7 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
                 climateId={climate.id}
                 climateColor={climate.color}
                 copyTargets={copyTargets}
+                onUpdateLayerSettings={(updates) => handleUpdateLayerSettings(layer.id, updates)}
                 gripRef={(element) => {
                   if (element) gripRefs.current.set(layer.id, element)
                   else gripRefs.current.delete(layer.id)

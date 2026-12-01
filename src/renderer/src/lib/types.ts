@@ -5,6 +5,8 @@ export type {
   Climate,
   Track,
   AmbientLayer,
+  AmbientLayerPresetSettings,
+  AmbientPreset,
   AmbientClip,
   AmbientMode,
   AmbientClipOrder,

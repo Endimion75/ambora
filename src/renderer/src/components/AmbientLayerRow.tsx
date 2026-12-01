@@ -32,7 +32,13 @@ import { parseDelaySec } from '@/lib/parseDelaySec'
 import { AMBIENT_LAYER_DRAG_TYPE, type DropPosition } from '@/lib/reorderItems'
 import { cn, formatDuration } from '@/lib/utils'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
-import type { AmbientClip, AmbientClipOrder, AmbientLayer, AmbientMode } from '@/lib/types'
+import type {
+  AmbientClip,
+  AmbientClipOrder,
+  AmbientLayer,
+  AmbientLayerPresetSettings,
+  AmbientMode,
+} from '@/lib/types'
 
 type DelayField = 'minDelaySec' | 'maxDelaySec'
 
@@ -66,6 +72,11 @@ interface AmbientLayerRowProps {
   climateColor: string
   /** Other climates in this campaign, for the "Copy to…" action. */
   copyTargets: { id: string; name: string }[]
+  /**
+   * Routes non-structural playback parameter edits either to Default
+   * (`campaignStore`) or to the selected named preset's working draft.
+   */
+  onUpdateLayerSettings: (updates: Partial<AmbientLayerPresetSettings>) => void
   gripRef: React.Ref<HTMLButtonElement>
   isDragging: boolean
   dropPosition: DropPosition | null
@@ -83,6 +94,7 @@ export function AmbientLayerRow({
   climateId,
   climateColor,
   copyTargets,
+  onUpdateLayerSettings,
   gripRef,
   isDragging,
   dropPosition,
@@ -115,13 +127,13 @@ export function AmbientLayerRow({
   // Runtime state wins for the meter: the phone may have toggled this layer off
   // for the session without touching the stored default shown by the row.
   const isScenePlaying = isLive && isPlaying
-  // What the row shows. Runtime state wins whenever there is any — that's the
-  // live scene, and it's what the phone edits. Falls back to the stored default
-  // for climates that aren't playing (which have no runtime entry at all), so a
-  // toggle made on the phone is reflected here instead of the row silently
-  // disagreeing with the remote.
-  const runtimeEnabled = runtime?.enabled ?? layer.enabled
-  const displayVolume = runtime?.volume ?? layer.volume
+  // The editor displays the configured layer values (Default or the selected
+  // preset's working configuration). Temporary Live adjustments in ActiveSounds
+  // or on the phone remote live in `ambientRuntime` and never overwrite presets
+  // or authored defaults.
+  const configuredEnabled = layer.enabled
+  const configuredVolume = layer.volume
+  const liveEnabled = runtime?.enabled ?? layer.enabled
   const clips = [...layer.clips].sort((a, b) => a.order - b.order)
   const brokenClips = clips.filter((c) => unplayable[c.id])
 
@@ -139,13 +151,13 @@ export function AmbientLayerRow({
   })
 
   function handleToggleEnabled(): void {
-    const enabled = !runtimeEnabled
-    updateAmbientLayer(campaignId, climateId, layer.id, { enabled })
+    const enabled = !configuredEnabled
+    onUpdateLayerSettings({ enabled })
     if (isLive) AmbientEngine.getInstance().setLayerEnabled(layer.id, enabled)
   }
 
   function handleVolumeChange(volume: number): void {
-    updateAmbientLayer(campaignId, climateId, layer.id, { volume })
+    onUpdateLayerSettings({ volume })
     if (isLive) AmbientEngine.getInstance().setLayerVolume(layer.id, volume)
   }
 
@@ -206,7 +218,7 @@ export function AmbientLayerRow({
       clearDelayDraft(field)
       return
     }
-    updateAmbientLayer(campaignId, climateId, layer.id, { [field]: parsed })
+    onUpdateLayerSettings({ [field]: parsed })
     clearDelayDraft(field)
   }
 
@@ -291,22 +303,22 @@ export function AmbientLayerRow({
               <button
                 type="button"
                 role="switch"
-                aria-checked={runtimeEnabled}
-                aria-label={`${runtimeEnabled ? 'Disable' : 'Enable'} ${layer.name}`}
+                aria-checked={configuredEnabled}
+                aria-label={`${configuredEnabled ? 'Disable' : 'Enable'} ${layer.name}`}
                 onClick={handleToggleEnabled}
                 className="flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-surface-3"
               >
                 <span
                   className={cn(
                     'size-3 rounded-full border-2 transition-all',
-                    runtimeEnabled ? 'border-transparent' : 'border-text-tertiary',
+                    configuredEnabled ? 'border-transparent' : 'border-text-tertiary',
                   )}
-                  style={runtimeEnabled ? { backgroundColor: climateColor } : undefined}
+                  style={configuredEnabled ? { backgroundColor: climateColor } : undefined}
                 />
               </button>
             </TooltipTrigger>
             <TooltipContent side="top" sideOffset={8}>
-              <p>{runtimeEnabled ? 'Included in this scene' : 'Not part of this scene'}</p>
+              <p>{configuredEnabled ? 'Included in this scene' : 'Not part of this scene'}</p>
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
@@ -326,7 +338,7 @@ export function AmbientLayerRow({
             onClick={startNameEditing}
             className={cn(
               'min-w-0 flex-1 truncate text-left text-[13px] hover:text-accent',
-              runtimeEnabled ? 'text-text-primary' : 'text-text-tertiary',
+              configuredEnabled ? 'text-text-primary' : 'text-text-tertiary',
             )}
           >
             {layer.name}
@@ -335,7 +347,7 @@ export function AmbientLayerRow({
 
         <AmbientActivity
           isLive={isScenePlaying}
-          enabled={runtimeEnabled}
+          enabled={liveEnabled}
           sounding={runtime?.sounding ?? false}
           color={climateColor}
         />
@@ -376,7 +388,7 @@ export function AmbientLayerRow({
         ) : null}
 
         <WheelSlider
-          value={[displayVolume]}
+          value={[configuredVolume]}
           min={0}
           max={100}
           step={1}
@@ -385,7 +397,7 @@ export function AmbientLayerRow({
           className="w-[90px] shrink-0"
         />
         <span className="w-9 shrink-0 text-right text-[11px] text-text-tertiary">
-          {displayVolume}%
+          {configuredVolume}%
         </span>
 
         {/* Preview only — it auditions the layer whatever is playing, and says
@@ -478,9 +490,7 @@ export function AmbientLayerRow({
                   <button
                     key={mode.value}
                     type="button"
-                    onClick={() =>
-                      updateAmbientLayer(campaignId, climateId, layer.id, { mode: mode.value })
-                    }
+                    onClick={() => onUpdateLayerSettings({ mode: mode.value })}
                     className={cn(
                       'rounded px-2 py-1 text-[12px] transition-colors',
                       layer.mode === mode.value
@@ -513,9 +523,7 @@ export function AmbientLayerRow({
                 step={1}
                 value={[layer.pitchVariation ?? 0]}
                 aria-label={`${layer.name} pitch variation percent`}
-                onValueChange={([pitchVariation]) =>
-                  updateAmbientLayer(campaignId, climateId, layer.id, { pitchVariation })
-                }
+                onValueChange={([pitchVariation]) => onUpdateLayerSettings({ pitchVariation })}
               />
             </label>
           </div>
@@ -532,7 +540,7 @@ export function AmbientLayerRow({
                     type="button"
                     title={option.hint}
                     onClick={() =>
-                      updateAmbientLayer(campaignId, climateId, layer.id, {
+                      onUpdateLayerSettings({
                         clipOrder: option.value,
                       })
                     }

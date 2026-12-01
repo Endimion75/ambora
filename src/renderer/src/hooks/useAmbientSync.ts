@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { AmbientEngine } from '@/audio/AmbientEngine'
 import { AudioEngine } from '@/audio/AudioEngine'
+import { useAmbientPresetStore } from '@/store/ambientPresetStore'
 import { useAudioStore } from '@/store/audioStore'
 import { useCampaignStore } from '@/store/campaignStore'
 
@@ -12,6 +13,9 @@ import { useCampaignStore } from '@/store/campaignStore'
 export function useAmbientSync(): void {
   const campaigns = useCampaignStore((s) => s.campaigns)
   const activeClimateId = useAudioStore((s) => s.activeClimateId)
+  const activePresetSession = useAmbientPresetStore((s) =>
+    activeClimateId ? s.sessions[activeClimateId] : undefined,
+  )
 
   // Registered once; reads the store directly so it can't capture a stale
   // campaign list.
@@ -26,10 +30,11 @@ export function useAmbientSync(): void {
     for (const campaign of campaigns) {
       const climate = campaign.climates.find((c) => c.id === activeClimateId)
       if (climate) {
-        AmbientEngine.getInstance().syncClimate(climate)
-        AudioEngine.getInstance().syncClimate(climate)
+        const effectiveClimate = useAmbientPresetStore.getState().resolveClimate(climate)
+        AmbientEngine.getInstance().syncClimate(effectiveClimate)
+        AudioEngine.getInstance().syncClimate(effectiveClimate)
         return
       }
     }
-  }, [campaigns, activeClimateId])
+  }, [campaigns, activeClimateId, activePresetSession])
 }

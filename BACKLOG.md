@@ -14,31 +14,31 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                         | Priority | Status             |
-| --- | ----------------------------------------------- | -------- | ------------------ |
-| F01 | Live individual ambient layer volume            | High     | Planned - Task 005 |
-| F02 | Live interval and probability adjustments       | High     | Planned - Task 005 |
-| F03 | Save, load and reset climate variations         | High     | Planned - Task 006 |
-| F04 | Portable campaign backup including audio assets | High     | Planned - Task 007 |
+| ID  | Feature                                                    | Priority | Status                                           |
+| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------ |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (pending manual sign-off) |
+| F06 | Sequential ambient playback mode                           | High     | Planned - Task 006                               |
+| F07 | Ambient clip reordering                                    | High     | Planned - Task 006                               |
+| F04 | Portable campaign backup including audio assets            | High     | Planned - Task 007                               |
 
 ## Deferred functionality
 
-| ID  | Feature                                 | Priority | Implementation source                |
-| --- | --------------------------------------- | -------- | ------------------------------------ |
-| F05 | Soundboard background ducking           | High     | Elettrico mixer branch, a95054d      |
-| F06 | Sequential ambient playback mode        | High     | Elettrico mixer branch               |
-| F07 | Ambient clip reordering                 | High     | Adapt existing reordering mechanisms |
-| F08 | Music playlist play-once mode           | Medium   | Elettrico mixer branch, a95054d      |
-| F09 | Custom Collect Media destination        | Medium   | Elettrico mixer branch               |
-| F10 | Campaign search and keyboard shortcut   | Medium   | Elettrico mixer branch, d957bda      |
-| F11 | Show audio file in Explorer             | Medium   | Elettrico climate controls branch    |
-| F12 | Remember last file picker directory     | Medium   | Elettrico mixer branch               |
-| F13 | YouTube audio level metering            | Medium   | Investigate existing AGC mechanism   |
-| F14 | Reset saved positions confirmation      | Low      | Small usability improvement          |
-| F15 | Campaign loading and probing indicators | Low      | Elettrico climate controls branch    |
-| F16 | Remote synchronization coalescing       | Low      | Elettrico climate controls branch    |
-| F17 | Light theme and contrast improvements   | Low      | Elettrico mixer branch               |
-| F18 | Development latency diagnostics         | Low      | Elettrico climate controls branch    |
+| ID  | Feature                                   | Priority | Implementation source                                   |
+| --- | ----------------------------------------- | -------- | ------------------------------------------------------- |
+| F01 | Live individual ambient layer volume      | Medium   | Deferred in favour of named ambience presets (Task 005) |
+| F02 | Live interval and probability adjustments | Medium   | Deferred in favour of named ambience presets (Task 005) |
+| F05 | Soundboard background ducking             | High     | Elettrico mixer branch, a95054d                         |
+| F08 | Music playlist play-once mode             | Medium   | Elettrico mixer branch, a95054d                         |
+| F09 | Custom Collect Media destination          | Medium   | Elettrico mixer branch                                  |
+| F10 | Campaign search and keyboard shortcut     | Medium   | Elettrico mixer branch, d957bda                         |
+| F11 | Show audio file in Explorer               | Medium   | Elettrico climate controls branch                       |
+| F12 | Remember last file picker directory       | Medium   | Elettrico mixer branch                                  |
+| F13 | YouTube audio level metering              | Medium   | Investigate existing AGC mechanism                      |
+| F14 | Reset saved positions confirmation        | Low      | Small usability improvement                             |
+| F15 | Campaign loading and probing indicators   | Low      | Elettrico climate controls branch                       |
+| F16 | Remote synchronization coalescing         | Low      | Elettrico climate controls branch                       |
+| F17 | Light theme and contrast improvements     | Low      | Elettrico mixer branch                                  |
+| F18 | Development latency diagnostics           | Low      | Elettrico climate controls branch                       |
 
 ## Feature notes
 

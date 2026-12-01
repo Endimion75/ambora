@@ -21,6 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { TrackList } from '@/components/TrackList'
 import { AddTrackDialog } from '@/components/AddTrackDialog'
 import { AmbientLayerList } from '@/components/AmbientLayerList'
+import { AmbientPresetToolbar } from '@/components/AmbientPresetToolbar'
 import { ACCEPTED_AUDIO_EXTENSIONS } from '@/lib/constants'
 import { ICON_MAP, type ClimateIconName } from '@/lib/iconMap'
 import { DEFAULTS } from '@/lib/constants'
@@ -420,6 +421,7 @@ export function ClimateDetail({
           </TabsContent>
 
           <TabsContent value="ambient" className="mt-4">
+            <AmbientPresetToolbar campaignId={campaignId} climate={climate} />
             <AmbientLayerList campaign={campaign} climate={climate} />
           </TabsContent>
         </Tabs>

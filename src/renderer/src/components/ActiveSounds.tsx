@@ -5,8 +5,10 @@ import { AudioEngine } from '@/audio/AudioEngine'
 import { SoundboardEngine, type SoundboardActivity } from '@/audio/SoundboardEngine'
 import { AudioLevelMeter } from '@/components/AudioLevelMeter'
 import type { AmbientLayer, SoundboardSound } from '@/lib/types'
+import { useAmbientPresetStore } from '@/store/ambientPresetStore'
 import { useAudioStore } from '@/store/audioStore'
 import { useCampaignStore } from '@/store/campaignStore'
+import { resolveAmbientLayersWithPreset } from '../../../shared/ambientPresets'
 import { SidebarSection } from './SidebarSection'
 
 interface Progress {
@@ -83,6 +85,7 @@ export function ActiveSounds({
   onCountChange,
 }: ActiveSoundsProps): React.JSX.Element {
   const campaigns = useCampaignStore((state) => state.campaigns)
+  const presetSessions = useAmbientPresetStore((state) => state.sessions)
   const {
     isPlaying,
     activeClimateId,
@@ -151,16 +154,30 @@ export function ActiveSounds({
     for (const campaign of campaigns) {
       for (const climate of campaign.climates) {
         if (climate.id === activeClimateId) {
+          const session = presetSessions[climate.id]
           climateName = climate.name
           climateColor = climate.color
           trackName = climate.tracks.find((track) => track.id === activeTrackId)?.title
-          ambientLayers = [...(climate.ambientLayers ?? [])].sort((a, b) => a.order - b.order)
+          ambientLayers = [
+            ...resolveAmbientLayersWithPreset(
+              climate,
+              session?.selectedPresetId ?? null,
+              session?.draftLayers,
+            ),
+          ].sort((a, b) => a.order - b.order)
         }
         if (climate.id === fadingOut?.climateId) {
+          const session = presetSessions[climate.id]
           fadingClimateName = climate.name
           fadingClimateColor = climate.color
           fadingTrackName = climate.tracks.find((track) => track.id === fadingOut.trackId)?.title
-          fadingAmbientLayers = [...(climate.ambientLayers ?? [])].sort((a, b) => a.order - b.order)
+          fadingAmbientLayers = [
+            ...resolveAmbientLayersWithPreset(
+              climate,
+              session?.selectedPresetId ?? null,
+              session?.draftLayers,
+            ),
+          ].sort((a, b) => a.order - b.order)
         }
       }
       for (const sound of campaign.soundboard ?? []) sounds.set(sound.id, sound)
@@ -176,7 +193,7 @@ export function ActiveSounds({
       fadingAmbientLayers,
       sounds,
     }
-  }, [campaigns, activeClimateId, activeTrackId, fadingOut])
+  }, [campaigns, presetSessions, activeClimateId, activeTrackId, fadingOut])
 
   const activeSounds = Object.entries(soundboardActivity)
     .map(([soundId, activity]) => ({ sound: lookup.sounds.get(soundId), activity }))

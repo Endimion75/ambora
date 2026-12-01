@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/general-controls-mixer` (branched from baseline commit `cdbf1c8`)
+- **Active Branch**: `dev/ambience-presets` (branched from Task 004 commit `62d2821`)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -585,7 +585,32 @@ Remaining limitations:
   - `npm run typecheck`: **Pass (0 errors)**.
   - ESLint on all modified/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on all new LF files).
   - `npm run build`: **Pass** (`out/main/index.js` `157.38 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
-  - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (desktop + browser remote).
+  - **Runtime acceptance (PASSED)**: Owner confirmed Task 004 passed manual acceptance in the isolated `ambora-dev` profile.
+
+### Task 005 — Ambience Presets (2026-12-01)
+
+- **Scope & priority shift (`dev/ambience-presets`, branched from `62d2821`)**:
+  - Moved `F03` (named climate ambience presets) into Task 005, deferred `F01` and `F02` (additional manual live sliders), and scheduled `F06`/`F07` (sequential ambient playback & clip reordering) as Task 006 while preserving all other deferred backlog items.
+  - Preserved all Task 001/002 security safeguards, the exact 21-key `window.api` preload bridge (`out/preload/index.js` unchanged at `3.61 kB`), existing `.ambora` config-only export semantics, and Task 003/004 mixer, one-shot, crossfade, and remote features.
+- **Data model & compatibility decisions**:
+  - Added optional `Climate.ambientPresets?: AmbientPreset[]` (`src/shared/types.ts`) storing `{ id, name, layers: Record<string, AmbientLayerPresetSettings> }` keyed by stable `AmbientLayer.id`. Each entry captures all non-structural playback parameters (`enabled`, `volume`, `mode`, `minDelaySec`, `maxDelaySec`, `pitchVariation`, `clipOrder`) in a flat, extensible shape so future modes/parameters can be added without redesigning presets. Audio clips, files, layer names, structure, and ordering remain shared on `climate.ambientLayers`.
+  - Kept `AMBORA_FILE_VERSION = 5` with optional `ExportedClimate.ambientPresets?: ExportedAmbientPreset[]` (omitted when empty), preserving backward compatibility with v1–v5 imports and existing campaigns without presets. Export maps layer references via 0-based `layerIndex` (preserving ID-free `.ambora` exports) and import regenerates fresh preset/layer UUIDs and rebinds references accurately even with duplicate layer names.
+  - Extended `src/shared/campaignValidation.ts` (`maxAmbientPresetsPerClimate: 64`, reserved `"Default"` and case-insensitive duplicate checks) and `src/main/campaignImportExport.ts` validation only as needed for preset payloads.
+  - Maintained reference integrity on layer addition (new layers inherit Default settings in existing presets), layer deletion (pruned from all saved presets and drafts), layer reordering (stable ID associations unaffected), and climate duplication (fresh preset IDs with remapped layer IDs).
+- **4-state separation & UI/audio behaviour**:
+  - **Authored Default (`campaignStore`)**: Editing when `Default` is selected retains normal persistent editing behaviour.
+  - **Saved named presets (`campaignStore`)**: Explicitly created or updated (overwrite requires confirmation); deletion requires confirmation, never deletes layers/audio files, and returns the climate to `Default`.
+  - **Session selection & unsaved edits (`ambientPresetStore`)**: In-memory per-climate session state preserves preset selection across views and climate switches, initializes climates to `Default` on app reload/restart, routes named-preset edits to working drafts without modifying Default or saved presets, displays a compact `Modified` badge, and guards preset switching with `Cancel` / `Discard Changes` / `Save & Switch`.
+  - **Temporary Live controls (`audioStore` / `AmbientEngine`)**: `ActiveSounds`, phone remote, and live `ClimateCard` toggles adjust runtime state only and never overwrite Default, saved presets, or drafts; climate reactivation resolves from the selected preset rather than stale temporary overrides.
+  - **UI surfaces**: Added compact `AmbientPresetToolbar` (editable combobox with protected `Default`, `Save`, `Delete`, validation against empty/reserved/case-conflict names, and confirmation dialogs) above `AmbientLayerList` in `ClimateDetail.tsx`, plus a compact rapid preset selector pill and popover preset list in `ClimateCard.tsx`.
+  - **Audio engine (`AmbientEngine.applyPresetLayers`)**: Reuses the existing `AmbientEngine` graph and `toggleFadeSec` linear gain ramps; keeps unchanged layers uninterrupted, smoothly ramps volume/enable changes, restarts only mode-changed layers, applies interval changes on subsequent schedules, and never auto-starts playback on inactive climates.
+- **Automated verification (Task 005)**:
+  - Added `tests/unit/ambientPresets.test.ts` (11 tests) and `tests/unit/ambientPresetAudio.test.ts` (5 tests).
+  - `npm run test`: **44 files, 413 passed** (+16 new tests over Task 004's 397).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 22 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 21 files; 40 pre-existing Windows CRLF warnings in `useAmbientSync.ts`).
+  - `npm run build`: **Pass** (`out/main/index.js` `163.73 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (Electron not launched during task).
 
 ## Development Lesson 001 - Validate Before Implementing
 

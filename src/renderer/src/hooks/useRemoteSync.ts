@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useAmbientPresetStore } from '@/store/ambientPresetStore'
 import { useAudioStore } from '@/store/audioStore'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useConnectionStore } from '@/store/connectionStore'
@@ -9,7 +10,7 @@ import { SoundboardEngine } from '@/audio/SoundboardEngine'
 import { probeSoundboardTrack } from '@/audio/probeTrack'
 import { toast } from 'sonner'
 import { toRemoteCampaigns, toRemoteFullState } from '../../../shared/remoteDto'
-import type { PlaybackState, RemoteFullState } from '@/lib/types'
+import type { Campaign, PlaybackState, RemoteFullState } from '@/lib/types'
 
 function getPlaybackState(): PlaybackState {
   const audio = useAudioStore.getState()
@@ -30,11 +31,19 @@ function getPlaybackState(): PlaybackState {
   }
 }
 
+function resolveCampaignsWithPresets(): Campaign[] {
+  const presetStore = useAmbientPresetStore.getState()
+  return useCampaignStore.getState().campaigns.map((campaign) => ({
+    ...campaign,
+    climates: campaign.climates.map((climate) => presetStore.resolveClimate(climate)),
+  }))
+}
+
 function getFullState(): RemoteFullState {
-  const { campaigns, activeCampaignId } = useCampaignStore.getState()
+  const { activeCampaignId } = useCampaignStore.getState()
   const unavailableIds = new Set(Object.keys(useDiagnosticsStore.getState().unplayable))
   return toRemoteFullState({
-    campaigns,
+    campaigns: resolveCampaignsWithPresets(),
     activeCampaignId,
     playback: getPlaybackState(),
     unavailableIds,
@@ -43,7 +52,7 @@ function getFullState(): RemoteFullState {
 
 function getRemoteCampaigns(): RemoteFullState['campaigns'] {
   const unavailableIds = new Set(Object.keys(useDiagnosticsStore.getState().unplayable))
-  return toRemoteCampaigns(useCampaignStore.getState().campaigns, unavailableIds)
+  return toRemoteCampaigns(resolveCampaignsWithPresets(), unavailableIds)
 }
 
 function soundboardDiagnosticsChanged(
@@ -116,6 +125,17 @@ export function useRemoteSync(): void {
         // their active campaign immediately instead of waiting to reconnect.
         window.api.sendFullState(getFullState(), state.activeCampaignId !== prev.activeCampaignId)
       }
+    })
+
+    // Subscribe to session ambient preset selection/edits so the phone remote's
+    // ambient layer modes (e.g. loop vs one-shot) remain aligned with the active preset.
+    const unsubPresets = useAmbientPresetStore.subscribe((state, prev) => {
+      if (state.sessions === prev.sessions) return
+      window.api.sendStateUpdate({
+        type: 'campaigns-update',
+        payload: { campaigns: getRemoteCampaigns() },
+      })
+      window.api.sendFullState(getFullState())
     })
 
     const unsubDiagnostics = useDiagnosticsStore.subscribe((state, prev) => {
@@ -241,6 +261,7 @@ export function useRemoteSync(): void {
     return () => {
       unsubAudio()
       unsubCampaigns()
+      unsubPresets()
       unsubSoundboard()
       unsubDiagnostics()
       unsubCommands()
