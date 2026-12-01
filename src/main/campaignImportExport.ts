@@ -131,6 +131,9 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
     if (!isFiniteNumber(climate.crossfadeDuration)) {
       return `Export payload climate[${ci}].crossfadeDuration is invalid`
     }
+    if (!isOptionalFiniteNumber(climate.musicVolume)) {
+      return `Export payload climate[${ci}].musicVolume is invalid`
+    }
     if (!Array.isArray(climate.tracks)) {
       return `Export payload climate[${ci}].tracks must be an array`
     }

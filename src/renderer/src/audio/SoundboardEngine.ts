@@ -1,4 +1,4 @@
-import { getAudioContext } from './audioContext'
+import { getAudioContext, getAudioOutputNode } from './audioContext'
 import { localAudioUrl } from '@/lib/localAudioUrl'
 import { useAudioStore } from '@/store/audioStore'
 import type { SoundboardPlaybackMode, SoundboardSound } from '@/lib/types'
@@ -45,6 +45,7 @@ export class SoundboardEngine {
   private static instance: SoundboardEngine | null = null
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
+  private meter: AnalyserNode | null = null
   private volumeUnsub: (() => void) | null = null
   private buffers = new Map<string, AudioBuffer>()
   private decoding = new Map<string, Promise<AudioBuffer>>()
@@ -63,6 +64,10 @@ export class SoundboardEngine {
     return () => this.listeners.delete(listener)
   }
 
+  getMeterAnalyser(): AnalyserNode | null {
+    return this.meter
+  }
+
   private ensureGraph(): AudioContext {
     const ctx = getAudioContext()
     if (this.ctx !== ctx) {
@@ -70,15 +75,30 @@ export class SoundboardEngine {
       this.volumeUnsub = null
       this.resetRuntime()
       this.masterGain?.disconnect()
+      this.meter?.disconnect()
+      this.meter = null
       this.ctx = ctx
       this.buffers.clear()
       this.decoding.clear()
       this.masterGain = ctx.createGain()
-      this.masterGain.gain.value = useAudioStore.getState().volume / 100
-      this.masterGain.connect(ctx.destination)
+      const audio = useAudioStore.getState()
+      this.masterGain.gain.value = (audio.volume / 100) * (audio.sfxVolume / 100)
+      this.masterGain.connect(getAudioOutputNode())
+      if (typeof ctx.createAnalyser === 'function') {
+        this.meter = ctx.createAnalyser()
+        this.meter.fftSize = 256
+        this.meter.smoothingTimeConstant = 0.75
+        this.masterGain.connect(this.meter)
+      }
       this.volumeUnsub = useAudioStore.subscribe((state, previous) => {
-        if (state.volume !== previous.volume && this.masterGain) {
-          this.masterGain.gain.setValueAtTime(state.volume / 100, ctx.currentTime)
+        if (
+          (state.volume !== previous.volume || state.sfxVolume !== previous.sfxVolume) &&
+          this.masterGain
+        ) {
+          this.masterGain.gain.setValueAtTime(
+            (state.volume / 100) * (state.sfxVolume / 100),
+            ctx.currentTime,
+          )
         }
       })
     }
@@ -206,6 +226,8 @@ export class SoundboardEngine {
     this.decoding.clear()
     this.masterGain?.disconnect()
     this.masterGain = null
+    this.meter?.disconnect()
+    this.meter = null
     this.ctx = null
   }
 

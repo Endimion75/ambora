@@ -133,7 +133,52 @@
         <div id="soundboard-list" class="soundboard__list" hidden></div>
       </section>
 
-      <nav id="tool-bar" class="tool-bar" aria-label="Scene tools" hidden>
+      <!-- Global audio mixer -->
+      <section id="mixer" class="mixer" hidden>
+        <div class="mixer__rows">
+          <label class="mixer__row">
+            <span>Music</span>
+            <input
+              id="music-volume-slider"
+              class="mixer__slider"
+              type="range"
+              min="0"
+              max="100"
+              value="100"
+              aria-label="Music volume"
+            />
+            <output id="music-volume-value">100%</output>
+          </label>
+          <label class="mixer__row">
+            <span>Ambient</span>
+            <input
+              id="ambient-volume-slider"
+              class="mixer__slider"
+              type="range"
+              min="0"
+              max="100"
+              value="100"
+              aria-label="Ambient volume"
+            />
+            <output id="ambient-volume-value">100%</output>
+          </label>
+          <label class="mixer__row">
+            <span>SFX</span>
+            <input
+              id="sfx-volume-slider"
+              class="mixer__slider"
+              type="range"
+              min="0"
+              max="100"
+              value="100"
+              aria-label="SFX volume"
+            />
+            <output id="sfx-volume-value">100%</output>
+          </label>
+        </div>
+      </section>
+
+      <nav id="tool-bar" class="tool-bar" aria-label="Scene tools">
         <button
           id="tool-ambient"
           class="tool-bar__button"
@@ -155,6 +200,16 @@
           hidden
         >
           <span>SOUNDBOARD</span>
+        </button>
+        <button
+          id="tool-mixer"
+          class="tool-bar__button"
+          aria-controls="mixer"
+          aria-expanded="false"
+          aria-label="Open mixer"
+          title="Mixer"
+        >
+          <span>MIXER</span>
         </button>
       </nav>
 

@@ -338,6 +338,9 @@ function validateClimate(
   if (!isFiniteNumber(raw.crossfadeDuration)) {
     return `${path}.crossfadeDuration must be a finite number`
   }
+  if (!isOptionalFiniteNumber(raw.musicVolume)) {
+    return `${path}.musicVolume must be a finite number`
+  }
 
   if (!Array.isArray(raw.tracks)) return `${path}.tracks must be an array`
   if (raw.tracks.length > CAMPAIGN_LIMITS.maxTracksPerClimate) {

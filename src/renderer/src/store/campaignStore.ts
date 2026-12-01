@@ -42,7 +42,7 @@ interface CampaignStore {
     campaignId: string,
     climateId: string,
     updates: Partial<
-      Pick<Climate, 'name' | 'remoteLabel' | 'color' | 'icon' | 'crossfadeDuration'>
+      Pick<Climate, 'name' | 'remoteLabel' | 'color' | 'icon' | 'crossfadeDuration' | 'musicVolume'>
     >,
   ) => void
   deleteClimate: (campaignId: string, climateId: string) => void
@@ -432,11 +432,17 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   updateClimate: (campaignId, climateId, updates) => {
+    const normalizedUpdates =
+      updates.musicVolume !== undefined
+        ? { ...updates, musicVolume: Math.max(0, Math.min(100, updates.musicVolume)) }
+        : updates
     const campaigns = get().campaigns.map((c) =>
       c.id === campaignId
         ? {
             ...c,
-            climates: c.climates.map((cl) => (cl.id === climateId ? { ...cl, ...updates } : cl)),
+            climates: c.climates.map((cl) =>
+              cl.id === climateId ? { ...cl, ...normalizedUpdates } : cl,
+            ),
             updatedAt: now(),
           }
         : c,

@@ -18,7 +18,12 @@ import {
 } from './trackSelection'
 import { AmbientEngine } from './AmbientEngine'
 import { SoundboardEngine } from './SoundboardEngine'
-import { getAudioContext, closeAudioContext } from './audioContext'
+import {
+  getAudioContext,
+  getMusicOutputNode,
+  getBusMeterAnalysers,
+  closeAudioContext,
+} from './audioContext'
 import { audioLog, extOf } from './audioLog'
 import { useAudioStore } from '@/store/audioStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
@@ -114,6 +119,8 @@ export class AudioEngine {
   private volumeUnsub: (() => void) | null = null
   private onDurationAvailable: ((trackId: string, duration: number) => void) | null = null
   private climateSnapshots = new Map<string, ClimatePlaybackSnapshot>()
+  /** Current loaded climate that must start at track 1 / second 0 on its next play. */
+  private pendingRestartClimateId: string | null = null
   private channelNormChains = new Map<ChannelId, NormalizationChain>()
   private youtubeAGC = new YouTubeAGC()
   private positionInterval: ReturnType<typeof setInterval> | null = null
@@ -168,7 +175,7 @@ export class AudioEngine {
 
       const gainA = this.audioContext.createGain()
       gainA.gain.value = 0
-      gainA.connect(this.audioContext.destination)
+      gainA.connect(getMusicOutputNode())
       this.channelA = {
         id: 'A',
         gainNode: gainA,
@@ -179,7 +186,7 @@ export class AudioEngine {
 
       const gainB = this.audioContext.createGain()
       gainB.gain.value = 0
-      gainB.connect(this.audioContext.destination)
+      gainB.connect(getMusicOutputNode())
       this.channelB = {
         id: 'B',
         gainNode: gainB,
@@ -212,7 +219,10 @@ export class AudioEngine {
   }
 
   private getVolume01(): number {
-    return useAudioStore.getState().volume / 100
+    const { volume, musicVolume } = useAudioStore.getState()
+    const master = (volume / 100) * (musicVolume / 100)
+    const climateMusic = Math.max(0, Math.min(100, this.currentClimate?.musicVolume ?? 100)) / 100
+    return master * climateMusic
   }
 
   private updateStore(
@@ -235,10 +245,13 @@ export class AudioEngine {
 
   private subscribeToVolumeChanges(): void {
     this.volumeUnsub = useAudioStore.subscribe((state, prev) => {
-      if (state.volume !== prev.volume && this.engineState === 'playing') {
+      if (
+        (state.volume !== prev.volume || state.musicVolume !== prev.musicVolume) &&
+        this.engineState === 'playing'
+      ) {
         const channel = this.getActiveChannel()
         if (channel.volumeController) {
-          this.crossfadeManager.setImmediate(channel.volumeController, state.volume / 100)
+          this.crossfadeManager.setImmediate(channel.volumeController, this.getVolume01())
         }
       }
     })
@@ -322,6 +335,7 @@ export class AudioEngine {
 
   private saveClimateSnapshot(): void {
     if (!this.currentClimate) return
+    if (this.pendingRestartClimateId === this.currentClimate.id) return
     const channel = this.getActiveChannel()
     if (!channel.player) return
     const track = this.sortedTracks(this.currentClimate)[this.currentTrackIndex]
@@ -720,11 +734,11 @@ export class AudioEngine {
     this.goIdle()
   }
 
-  private goIdle(): void {
+  private goIdle(ambientFadeSec = 0.3): void {
     this.stopYouTubeAGC()
     // Short fade rather than a hard cut — goIdle can fire mid-scene when every
     // track fails, and clipping a looping layer to silence is audible.
-    this.ambient.stop(0.3)
+    this.ambient.stop(ambientFadeSec)
     this.autoAdvancing = false
     this.crossfadeManager.cancelAll()
     if (this.channelA) this.disposeChannel(this.channelA)
@@ -737,6 +751,7 @@ export class AudioEngine {
 
     this.currentClimate = null
     this.currentTrackIndex = 0
+    this.pendingRestartClimateId = null
     this.failedTrackIds.clear()
     this.shuffleBag.reset()
     useAudioStore.getState().clearAllFadeAnimations()
@@ -747,6 +762,21 @@ export class AudioEngine {
       isFadingToSilence: false,
       isTrackLoading: false,
     })
+  }
+
+  /** Immediately stop all music and ambient playback and return to idle. */
+  stop(): void {
+    ++this.activationSeq
+    this.goIdle(0)
+  }
+
+  /**
+   * Forget in-memory resume points for all climates. Currently playing audio
+   * keeps playing; future activations and resumes start from track 1 / 0:00.
+   */
+  resetClimatePositions(): void {
+    this.climateSnapshots.clear()
+    this.pendingRestartClimateId = this.currentClimate?.id ?? null
   }
 
   async activateClimate(climate: Climate, startTrackId?: string): Promise<void> {
@@ -825,12 +855,16 @@ export class AudioEngine {
     // A specific track was requested: start it from the beginning. Otherwise
     // restore from snapshot if available, else start at track 0 (or a random
     // track when shuffling).
-    const snapshot = this.getClimateSnapshot(climate)
+    const forceRestart = this.pendingRestartClimateId === climate.id
+    const snapshot = forceRestart ? null : this.getClimateSnapshot(climate)
     let startTrackIndex: number
     let startPositionSec: number
     if (startTrackId) {
       const idx = sorted.findIndex((t) => t.id === startTrackId)
       startTrackIndex = idx === -1 ? 0 : idx
+      startPositionSec = 0
+    } else if (forceRestart) {
+      startTrackIndex = 0
       startPositionSec = 0
     } else if (snapshot) {
       startTrackIndex = snapshot.trackIndex % sorted.length
@@ -880,6 +914,7 @@ export class AudioEngine {
 
       const loaded = await this.loadAndPlayOnChannel(channel, track, startPositionSec, mySeq)
       if (this.activationSeq !== mySeq) return
+      if (this.pendingRestartClimateId === climate.id) this.pendingRestartClimateId = null
       this.isActivationLoading = false
       this.updateStore({ isTrackLoading: false })
       if (loaded) {
@@ -909,7 +944,9 @@ export class AudioEngine {
       }
     } else {
       // Currently playing — crossfade to new climate
-      const previousClimateId = useAudioStore.getState().activeClimateId
+      const previousStateStore = useAudioStore.getState()
+      const previousClimateId = previousStateStore.activeClimateId
+      const previousTrackId = previousStateStore.activeTrackId
 
       const outChannel = this.getActiveChannel()
       const inId = this.getInactiveChannelId()
@@ -931,6 +968,7 @@ export class AudioEngine {
       this.stopYouTubeAGC()
       const loaded = await this.loadAndPlayOnChannel(inChannel, track, startPositionSec, mySeq)
       if (this.activationSeq !== mySeq) return
+      if (this.pendingRestartClimateId === climate.id) this.pendingRestartClimateId = null
       this.isActivationLoading = false
       this.updateStore({ isTrackLoading: false })
       if (loaded) {
@@ -946,6 +984,7 @@ export class AudioEngine {
         if (previousClimateId) {
           store.startFadeAnimation({
             climateId: previousClimateId,
+            trackId: previousTrackId ?? undefined,
             direction: 'out',
             durationMs,
             startedAt: now,
@@ -1002,7 +1041,9 @@ export class AudioEngine {
     this.ensureContext()
 
     const wasPlayingMusic = this.engineState === 'playing' || this.engineState === 'crossfading'
-    const previousClimateId = useAudioStore.getState().activeClimateId
+    const previousStateStore = useAudioStore.getState()
+    const previousClimateId = previousStateStore.activeClimateId
+    const previousTrackId = previousStateStore.activeTrackId
     const duration = climate.crossfadeDuration
 
     if (this.engineState === 'crossfading') {
@@ -1050,6 +1091,7 @@ export class AudioEngine {
     if (wasPlayingMusic && previousClimateId && previousClimateId !== climate.id) {
       store.startFadeAnimation({
         climateId: previousClimateId,
+        trackId: previousTrackId ?? undefined,
         direction: 'out',
         durationMs,
         startedAt,
@@ -1118,7 +1160,16 @@ export class AudioEngine {
   syncClimate(climate: Climate): void {
     if (this.currentClimate?.id !== climate.id) return
 
+    const previousVolume = this.currentClimate.musicVolume ?? 100
     this.currentClimate = climate
+
+    if (previousVolume !== (climate.musicVolume ?? 100) && this.engineState === 'playing') {
+      const channel = this.getActiveChannel()
+      if (channel.volumeController) {
+        this.crossfadeManager.setImmediate(channel.volumeController, this.getVolume01())
+      }
+    }
+
     const activeTrackId = useAudioStore.getState().activeTrackId
     if (!activeTrackId) return
 
@@ -1205,6 +1256,15 @@ export class AudioEngine {
     const store = useAudioStore.getState()
     if (!store.activeClimateId || store.isPlaying) return
 
+    if (
+      this.currentClimate?.id === this.pendingRestartClimateId &&
+      this.currentClimate.tracks.length > 0
+    ) {
+      const firstTrack = this.sortedTracks(this.currentClimate)[0]
+      void this.activateClimate(this.currentClimate, firstTrack.id)
+      return
+    }
+
     if (this.engineState === 'ambient') {
       this.ensureContext()
       this.updateStore({ isPlaying: true, isFadingToSilence: false })
@@ -1249,9 +1309,20 @@ export class AudioEngine {
     if (this.engineState === 'playing') {
       const channel = this.getActiveChannel()
       if (channel.volumeController) {
-        this.crossfadeManager.setImmediate(channel.volumeController, volume / 100)
+        const clamped = Math.max(0, Math.min(100, volume))
+        const musicBus = useAudioStore.getState().musicVolume / 100
+        const climateMusic =
+          Math.max(0, Math.min(100, this.currentClimate?.musicVolume ?? 100)) / 100
+        this.crossfadeManager.setImmediate(
+          channel.volumeController,
+          (clamped / 100) * musicBus * climateMusic,
+        )
       }
     }
+  }
+
+  getMeterAnalyser(): AnalyserNode | null {
+    return getBusMeterAnalysers().music
   }
 
   getNormalizationInfo(): NormalizationInfo {
@@ -1344,6 +1415,7 @@ export class AudioEngine {
     this.failedTrackIds.clear()
     this.shuffleBag.reset()
     this.climateSnapshots.clear()
+    this.pendingRestartClimateId = null
     useAudioStore.getState().setIsTrackLoading(false)
     AudioEngine.instance = null
   }

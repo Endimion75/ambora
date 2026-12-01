@@ -46,6 +46,7 @@ export interface ExportedClimate {
   icon: string
   order: number
   crossfadeDuration: number
+  musicVolume?: number
   tracks: ExportedTrack[]
   ambientLayers?: ExportedAmbientLayer[]
 }

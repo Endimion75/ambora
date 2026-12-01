@@ -285,6 +285,9 @@ function validatePlaybackState(raw: unknown): PlaybackState | null {
   if (!isNullableId(raw.activeTrackId)) return null
   if (typeof raw.isPlaying !== 'boolean') return null
   if (!isFiniteNumber(raw.volume)) return null
+  if (!isFiniteNumber(raw.musicVolume)) return null
+  if (!isFiniteNumber(raw.ambientVolume)) return null
+  if (!isFiniteNumber(raw.sfxVolume)) return null
   if (typeof raw.isFadingToSilence !== 'boolean') return null
   if (typeof raw.isShuffled !== 'boolean') return null
 
@@ -322,6 +325,9 @@ function validatePlaybackState(raw: unknown): PlaybackState | null {
     activeTrackId: raw.activeTrackId,
     isPlaying: raw.isPlaying,
     volume: raw.volume,
+    musicVolume: raw.musicVolume,
+    ambientVolume: raw.ambientVolume,
+    sfxVolume: raw.sfxVolume,
     isFadingToSilence: raw.isFadingToSilence,
     isShuffled: raw.isShuffled,
     fadeAnimations,

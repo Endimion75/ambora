@@ -857,6 +857,65 @@ button {
   background: var(--surface-3);
 }
 
+/* ── Global Mixer ── */
+.mixer {
+  border-top: 1px solid var(--surface-3);
+  background: var(--surface-1);
+}
+
+.mixer__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+}
+
+.mixer__row {
+  display: grid;
+  grid-template-columns: 60px 1fr 40px;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.mixer__slider {
+  width: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  outline: none;
+}
+
+.mixer__slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: none;
+  cursor: pointer;
+}
+
+.mixer__slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  border: none;
+  cursor: pointer;
+}
+
+.mixer__row output {
+  color: var(--text-tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── Disconnected Overlay ── */
 .disconnected-overlay {
   position: fixed;

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Slider } from '@/components/ui/slider'
+import { WheelSlider } from '@/components/WheelSlider'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -375,7 +375,7 @@ export function AmbientLayerRow({
           </TooltipProvider>
         ) : null}
 
-        <Slider
+        <WheelSlider
           value={[displayVolume]}
           min={0}
           max={100}
@@ -507,7 +507,7 @@ export function AmbientLayerRow({
               <span className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
                 Pitch ±{layer.pitchVariation ?? 0}%
               </span>
-              <Slider
+              <WheelSlider
                 min={0}
                 max={20}
                 step={1}

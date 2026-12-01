@@ -17,12 +17,13 @@ import { SoundKey } from '@/components/SoundKey'
 import { SoundIconPicker } from '@/components/SoundIconPicker'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Slider } from '@/components/ui/slider'
+import { WheelSlider } from '@/components/WheelSlider'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ACCEPTED_AUDIO, ACCEPTED_AUDIO_EXTENSIONS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
 import { AMBIENT_LAYER_DRAG_TYPE, TRACK_DRAG_TYPE } from '@/lib/reorderItems'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import { SOUND_ICON_MAP, type SoundboardIconName } from '@/lib/soundIconMap'
+import { activeShortcutAssignment } from '@/lib/soundboardShortcuts'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import type { Campaign, SoundboardPlaybackMode, SoundboardSound } from '@/lib/types'
@@ -123,6 +124,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
   const folderInputRef = useRef<HTMLInputElement>(null)
   const unplayable = useDiagnosticsStore((state) => state.unplayable)
   const assignedSounds = sounds.filter((sound) => sound.shortcutKey)
+  const activeAssigningId = activeShortcutAssignment(assigningId, sounds)
   const unavailableCount = sounds.reduce(
     (count, sound) => count + (unplayable[sound.id] ? 1 : 0),
     0,
@@ -204,7 +206,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
       if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return
       if (isEditableTarget(event.target)) return
 
-      if (assigningId) {
+      if (activeAssigningId) {
         event.preventDefault()
         if (event.key === 'Escape') {
           setAssigningId(null)
@@ -216,13 +218,13 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
           return
         }
         const conflict = sounds.find(
-          (sound) => sound.id !== assigningId && sound.shortcutKey === key,
+          (sound) => sound.id !== activeAssigningId && sound.shortcutKey === key,
         )
         if (conflict) {
           toast.error(`${key.toLocaleUpperCase()} is already assigned to ${conflict.name}`)
           return
         }
-        updateSoundboardSound(campaign.id, assigningId, { shortcutKey: key })
+        updateSoundboardSound(campaign.id, activeAssigningId, { shortcutKey: key })
         setAssigningId(null)
         return
       }
@@ -237,7 +239,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [assigningId, campaign.id, play, sounds, updateSoundboardSound])
+  }, [activeAssigningId, campaign.id, play, sounds, updateSoundboardSound])
 
   async function addFiles(files: FileList | File[] | null): Promise<void> {
     if (!files) return
@@ -436,7 +438,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                     >
                       <SoundKey
                         letter={
-                          assigningId === sound.id
+                          activeAssigningId === sound.id
                             ? '…'
                             : (sound.shortcutKey?.toLocaleUpperCase() ?? 'Set')
                         }
@@ -513,7 +515,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                         <option value="loop">Loop</option>
                       </select>
                       <div className="flex items-center gap-2">
-                        <Slider
+                        <WheelSlider
                           value={[sound.volume]}
                           onValueChange={([volume]) =>
                             updateSoundboardSound(campaign.id, sound.id, { volume })
@@ -525,7 +527,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                         </span>
                       </div>
                       <label className="flex items-center gap-2 text-[10px] text-text-tertiary">
-                        <Slider
+                        <WheelSlider
                           min={0}
                           max={20}
                           step={1}
@@ -563,6 +565,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                         aria-label={`Delete ${sound.name}`}
                         onClick={() => {
                           SoundboardEngine.getInstance().stop(sound.id)
+                          if (activeAssigningId === sound.id) setAssigningId(null)
                           deleteSoundboardSound(campaign.id, sound.id)
                           useDiagnosticsStore.getState().forgetTrack(sound.id)
                         }}

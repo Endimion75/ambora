@@ -41,6 +41,8 @@ export interface Climate {
   tracks: Track[]
   order: number
   crossfadeDuration: number
+  /** Per-climate music level (0-100), persistent default relative to global master and music bus. */
+  musicVolume?: number
   /**
    * Optional so campaigns saved before ambient layers existed load unchanged —
    * treat `undefined` as an empty list everywhere.
@@ -99,6 +101,12 @@ export interface AmbientLayerRuntime {
    * rather than having to trust that the timer is running.
    */
   sounding?: boolean
+  /** Currently playing clip id (desktop Live panel detail; omitted on phone remote). */
+  activeClipId?: string
+  /** Wall-clock ms when the current finite clip started (desktop Live panel progress). */
+  playbackStartedAt?: number
+  /** Effective duration in ms of the current finite clip (desktop Live panel progress). */
+  playbackDurationMs?: number
 }
 
 export interface Track {
@@ -178,11 +186,14 @@ export interface CollectCampaignMediaResult {
 
 // WebSocket protocol types
 
+export type MixerBus = 'music' | 'ambient' | 'sfx'
+
 export type RemoteCommand =
   | { type: 'activate-climate'; payload: { climateId: string } }
   | { type: 'play-pause' }
   | { type: 'skip-track' }
   | { type: 'set-volume'; payload: { volume: number } }
+  | { type: 'set-mixer-volume'; payload: { bus: MixerBus; volume: number } }
   | { type: 'toggle-shuffle' }
   | { type: 'set-layer-enabled'; payload: { layerId: string; enabled: boolean } }
   | { type: 'set-layer-volume'; payload: { layerId: string; volume: number } }
@@ -266,6 +277,9 @@ export interface PlaybackState {
   activeTrackId: string | null
   isPlaying: boolean
   volume: number
+  musicVolume: number
+  ambientVolume: number
+  sfxVolume: number
   isFadingToSilence: boolean
   isShuffled: boolean
   fadeAnimations: RemoteFadeAnimation[]

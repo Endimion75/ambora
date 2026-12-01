@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Slider } from '@/components/ui/slider'
+import { WheelSlider } from '@/components/WheelSlider'
 import { Separator } from '@/components/ui/separator'
 import { ColorPicker } from '@/components/ColorPicker'
 import { IconPicker } from '@/components/IconPicker'
@@ -129,6 +129,9 @@ export function ClimateDetail({
   }, [climate.id, climate.tracks, climate.ambientLayers])
 
   function handleDeleteClimate(): void {
+    if (useAudioStore.getState().activeClimateId === climate.id) {
+      audioEngine.stop()
+    }
     deleteClimate(campaignId, climate.id)
     onClose()
     toast.success('Climate deleted')
@@ -146,11 +149,17 @@ export function ClimateDetail({
   }
 
   async function handlePlayTrack(trackId: string): Promise<void> {
-    const { activeClimateId, isPlaying, isFadingToSilence } = useAudioStore.getState()
-    // Crossfade within the climate only when it's the one actively playing.
-    // Otherwise (idle, a different climate, or mid fade-to-silence) (re)activate
-    // this climate starting from the chosen track.
-    if (activeClimateId === climate.id && isPlaying && !isFadingToSilence) {
+    const { activeClimateId, activeTrackId, isPlaying, isFadingToSilence } =
+      useAudioStore.getState()
+    // Crossfade within the climate only when it's actively playing music.
+    // An active climate with no activeTrackId is ambience-only, so clicking a
+    // track must activate a music channel rather than attempting a skip.
+    if (
+      activeClimateId === climate.id &&
+      activeTrackId !== null &&
+      isPlaying &&
+      !isFadingToSilence
+    ) {
       await audioEngine.skipToTrack(trackId)
     } else {
       await audioEngine.activateClimate(climate, trackId)
@@ -325,7 +334,7 @@ export function ClimateDetail({
                   Crossfade Duration
                 </p>
                 <div className="flex items-center gap-3">
-                  <Slider
+                  <WheelSlider
                     value={[climate.crossfadeDuration]}
                     min={DEFAULTS.minCrossfade}
                     max={DEFAULTS.maxCrossfade}
@@ -333,6 +342,7 @@ export function ClimateDetail({
                     onValueChange={([val]) =>
                       updateClimate(campaignId, climate.id, { crossfadeDuration: val })
                     }
+                    aria-label="Crossfade duration"
                     className="flex-1"
                   />
                   <span className="w-8 text-right text-[13px] text-text-secondary">
@@ -355,10 +365,29 @@ export function ClimateDetail({
           </TabsList>
 
           <TabsContent value="music" className="mt-4">
-            <div className="mb-2 flex items-center justify-between">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
-                Tracks ({climate.tracks.length})
-              </p>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-1 items-center gap-4">
+                <p className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
+                  Tracks ({climate.tracks.length})
+                </p>
+                <div className="flex min-w-[160px] max-w-[260px] flex-1 items-center gap-3">
+                  <span className="shrink-0 text-[11px] text-text-secondary">Volume</span>
+                  <WheelSlider
+                    value={[climate.musicVolume ?? DEFAULTS.musicVolume]}
+                    min={0}
+                    max={100}
+                    step={1}
+                    onValueChange={([value]) =>
+                      updateClimate(campaignId, climate.id, { musicVolume: value })
+                    }
+                    aria-label={`${climate.name} music volume`}
+                    className="min-w-20 flex-1"
+                  />
+                  <span className="w-9 shrink-0 text-right text-[12px] tabular-nums text-text-secondary">
+                    {climate.musicVolume ?? DEFAULTS.musicVolume}%
+                  </span>
+                </div>
+              </div>
               <Button variant="ghost" size="xs" onClick={() => setAddTrackOpen(true)}>
                 <Plus className="size-3" />
                 Add Track

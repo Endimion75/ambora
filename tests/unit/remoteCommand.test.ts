@@ -36,6 +36,33 @@ describe('parseRemoteCommand', () => {
     expect(parseRemoteCommand({ type: 'set-volume', payload: { volume: 'loud' } })).toBeNull()
   })
 
+  it('validates and clamps set-mixer-volume commands', () => {
+    expect(
+      parseRemoteCommand({ type: 'set-mixer-volume', payload: { bus: 'music', volume: 65 } }),
+    ).toEqual({
+      type: 'set-mixer-volume',
+      payload: { bus: 'music', volume: 65 },
+    })
+    expect(
+      parseRemoteCommand({ type: 'set-mixer-volume', payload: { bus: 'ambient', volume: 120 } }),
+    ).toEqual({
+      type: 'set-mixer-volume',
+      payload: { bus: 'ambient', volume: 100 },
+    })
+    expect(
+      parseRemoteCommand({ type: 'set-mixer-volume', payload: { bus: 'sfx', volume: -10 } }),
+    ).toEqual({
+      type: 'set-mixer-volume',
+      payload: { bus: 'sfx', volume: 0 },
+    })
+    expect(
+      parseRemoteCommand({ type: 'set-mixer-volume', payload: { bus: 'master', volume: 50 } }),
+    ).toBeNull()
+    expect(
+      parseRemoteCommand({ type: 'set-mixer-volume', payload: { bus: 'music', volume: NaN } }),
+    ).toBeNull()
+  })
+
   it('validates layer commands', () => {
     expect(
       parseRemoteCommand({

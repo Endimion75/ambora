@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import { Loader2, Pause, Play, Shuffle, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Slider } from '@/components/ui/slider'
+import { WheelSlider } from '@/components/WheelSlider'
 import { useAudioStore } from '@/store/audioStore'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useAudioEngine } from '@/hooks/useAudioEngine'
@@ -150,15 +150,21 @@ export function NowPlayingBar(): React.JSX.Element {
           />
         </Button>
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="icon-sm" onClick={handleMuteToggle}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={handleMuteToggle}
+            aria-label={volume === 0 ? 'Unmute master' : 'Mute master'}
+          >
             <VolumeIcon className="size-4 text-text-secondary" />
           </Button>
-          <Slider
+          <WheelSlider
             value={[volume]}
             min={0}
             max={100}
             step={1}
             onValueChange={([val]) => setVolume(val)}
+            aria-label="Master volume"
             className="w-[120px]"
           />
         </div>

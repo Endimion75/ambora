@@ -93,6 +93,7 @@ function exportClimate(climate: Climate): ExportedClimate {
     tracks: climate.tracks.map(exportTrack),
   }
   if (climate.remoteLabel) exported.remoteLabel = climate.remoteLabel
+  if (climate.musicVolume !== undefined) exported.musicVolume = climate.musicVolume
   const layers = climate.ambientLayers ?? []
   if (layers.length > 0) {
     exported.ambientLayers = layers.map(exportAmbientLayer)
@@ -462,6 +463,7 @@ export function deserializeCampaignFromImport(
         icon: typeof cl.icon === 'string' ? cl.icon : 'Swords',
         order: finiteNumberOr(cl.order, climates.length),
         crossfadeDuration: finiteNumberOr(cl.crossfadeDuration, 4),
+        ...(cl.musicVolume !== undefined ? { musicVolume: clampVolume(cl.musicVolume, 100) } : {}),
         tracks,
         ...(ambientLayers.length > 0 ? { ambientLayers } : {}),
       })

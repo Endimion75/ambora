@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/climate-controls` (branched from baseline commit `6df307c`)
+- **Active Branch**: `dev/general-controls-mixer` (branched from baseline commit `cdbf1c8`)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -565,6 +565,27 @@ Remaining limitations:
   - **Root cause (pre-existing upstream bug, not a Task 003 regression)**: In `AmbientLayerRow.tsx`, `<GripVertical>` was rendered as a static non-draggable icon and `AmbientLayerList.tsx` never wired drag-and-drop or called `campaignStore.reorderAmbientLayers()`. Music tracks already used `TrackList.tsx` / `TrackListItem.tsx` (`TRACK_DRAG_TYPE`), and ambient clips have neither a grip handle nor a clip-reorder store action.
   - **Fix (`reorderItems.ts`, `AmbientLayerList.tsx`, `AmbientLayerRow.tsx`, `Soundboard.tsx`)**: Added `AMBIENT_LAYER_DRAG_TYPE` and wired the six-dot grip handle as a draggable/keyboard-accessible button (`ArrowUp`/`ArrowDown` with focus preservation) calling existing `reorderItemIds()`, `moveItemId()`, and `campaignStore.reorderAmbientLayers()` (which persists via `saveCampaigns()` and updates `order` without interrupting live `AmbientEngine` playback). Isolated `AMBIENT_LAYER_DRAG_TYPE` from file-drop overlays in `AmbientLayerList.tsx`, expanded clip drop zones in `AmbientLayerRow.tsx`, and `Soundboard.tsx`.
   - **Verification**: Expanded `tests/unit/ambientLayerStore.test.ts` (asserting `reorderAmbientLayers` persists updated orders) and `tests/unit/ambientOverlap.test.ts` (asserting `syncClimate` preserves live playback across layer reorders); `npm run test` **39 files, 387 passed**, `npm run typecheck` **Pass (0 errors)**, ESLint **0 errors / 0 non-CRLF warnings** on touched files. Manual restart persistence check in `ambora-dev` pending owner runtime confirmation.
+
+### Task 004 — General Controls and Mixer (2026-12-01)
+
+- **Source & attribution**: Adapted from community contribution `elettrico/feature/general-controls-and-mixer` by **Elettrico** (`elettrico@gmail.com`; common ancestor `5f88d98`, commits `f8cb1a1`–`a95054d`, branched prior to upstream `0.8.1–0.10.0` while `elettrico/feature/climate-card-controls` branched later from `25ae39d` after several PRs were already merged upstream) onto `dev/general-controls-mixer` (baseline `cdbf1c8`).
+- **Integrated features** (preserving all Task 001/002 security safeguards, exact 21-key `window.api` preload bridge, and Task 003 climate card / ambient / one-shot / missing-audio / drag-and-drop features):
+  - **Global 4-channel audio mixer & stereo/bus level meters (`audioContext.ts`, `audioStore.ts`, `AudioEngine.ts`, `AmbientEngine.ts`, `SoundboardEngine.ts`, `AudioMixer.tsx`, `AudioLevelMeter.tsx`)**: Master volume + mute and independent Music, Ambient, and SFX bus multipliers (`0–100%`) plus one-click `"Reset bus levels"`. Music output scales by `master × musicBus × climate.musicVolume` (local Web Audio and YouTube/AGC), Ambient scales by `master × ambientBus`, and SFX scales by `master × sfxBus`. Shared Web Audio output bus provides stereo L/R and per-bus post-mixer peak metering.
+  - **Live sidebar workspace & Active Sounds monitor (`Sidebar.tsx`, `SidebarSection.tsx`, `ActiveSounds.tsx`, `QRCodePanel.tsx`, `App.tsx`, `NowPlayingBar.tsx`)**: Added persistent `Campaigns` / `Live` sidebar mode tabs with live active sound counter, collapsible `Campaigns` and `Connect Phone` sections (preserving multi-client info), and full-height sidebar layout. `ActiveSounds` monitors active/crossfading climates, music track progress, ambient layers (with live runtime toggle switches, one-shot Play/Stop via Task 003's `stopTriggeredLayer`, active clip titles, and progress bars), and active SFX voices. `NowPlayingBar` retains Master mute + volume synchronized with `AudioMixer` and the phone remote.
+  - **General live playback controls & fixes (`AudioEngine.ts`, `ClimateDetail.tsx`, `WheelSlider.tsx`, `AmbientLayerRow.tsx`, `Soundboard.tsx`, `soundboardShortcuts.ts`)**: Added `Reset saved positions` (`AudioEngine.resetClimatePositions()`), `AudioEngine.stop()` on active climate deletion, ambience-only track-click activation fix, persistent per-climate music volume slider (`Climate.musicVolume`, optional, default `100%`, validated and preserved in `.ambora` export/import), mouse-wheel fine adjustment (`WheelSlider`) across audio sliders, and soundboard deleted-sound shortcut assignment cleanup (`7c5ed3f`).
+  - **Phone remote mixer synchronization (`useRemoteSync.ts`, `remoteCommand.ts`, `remoteStateValidation.ts`, `remote/index.html`, `remote/remote.css`, `remote/remote.js`)**: Added `MIXER` panel to the compact remote toolbar with Music/Ambient/SFX faders synchronized bidirectionally via validated `PlaybackState` and `set-mixer-volume` commands.
+- **Persistent vs. runtime settings**:
+  - **Campaign defaults (`campaigns.json` & `.ambora`)**: `Climate.musicVolume`, `crossfadeDuration`, `AmbientLayer` defaults, and `SoundboardSound` settings are authored in the editor and never modified by live mixer, `ActiveSounds`, or phone remote adjustments.
+  - **Device-local preferences (`localStorage` in isolated dev session-data)**: Global mixer bus levels (`ambora:mixer-music`/`ambient`/`sfx`) and UI collapse/tab preferences stay completely separate from `campaigns.json`.
+  - **Temporary session state (in-memory only)**: Master `volume` (defaults to `80%`), `ambientRuntime` live toggles/volumes, and climate resume snapshots (`climateSnapshots`, clearable via `Reset saved positions`).
+- **Deferred from contributor branch**: Sequential ambient layer scheduling (`mode: 'sequence'`), light theme & contrast palette changes, active campaign search (`/`), soundboard background ducking (`duckMusicLevel`/`duckAmbientLevel`/`duckFadeSec`), climate `musicPlaybackMode: 'once'`, custom-folder `Collect Media` picker, `showItemInFolder` / picker last-directory IPCs, and `EXPERIMENTAL` branding.
+- **Automated verification (Task 004)**:
+  - Added `tests/unit/audioMixerRouting.test.ts` (5 tests), `tests/unit/audioEnginePositionReset.test.ts` (2 tests), `tests/unit/soundboardShortcutAssignment.test.ts` (2 tests), and expanded `tests/unit/remoteCommand.test.ts` (+1) and `tests/unit/campaignAndIpcIntegrity.test.ts` (mixer volume validation).
+  - `npm run test`: **42 files, 397 passed** (+10 tests over baseline 387).
+  - `npm run typecheck`: **Pass (0 errors)**.
+  - ESLint on all modified/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on all new LF files).
+  - `npm run build`: **Pass** (`out/main/index.js` `157.38 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (desktop + browser remote).
 
 ## Development Lesson 001 - Validate Before Implementing
 

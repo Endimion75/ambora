@@ -314,6 +314,9 @@
       activeTrackId: null,
       isPlaying: false,
       volume: 80,
+      musicVolume: 100,
+      ambientVolume: 100,
+      sfxVolume: 100,
       isFadingToSilence: false,
       isShuffled: false,
       fadeAnimations: [],
@@ -328,6 +331,10 @@
   var ambientOpen = false
   var SOUNDBOARD_OPEN_KEY = 'ambora.soundboard.open'
   var soundboardOpen = false
+  var MIXER_OPEN_KEY = 'ambora.mixer.open'
+  var mixerOpen = false
+  var mixerDraggingBus = null
+  var mixerVolumeTimers = {}
   var GRID_COLUMNS_KEY = 'ambora.grid-columns'
   var gridColumns = 'auto'
   // Signature of the rendered layer set. The panel is only rebuilt when this
@@ -367,6 +374,14 @@
     dom.toolAmbient = document.getElementById('tool-ambient')
     dom.toolAmbientCount = document.getElementById('tool-ambient-count')
     dom.toolSoundboard = document.getElementById('tool-soundboard')
+    dom.mixer = document.getElementById('mixer')
+    dom.toolMixer = document.getElementById('tool-mixer')
+    dom.musicVolumeSlider = document.getElementById('music-volume-slider')
+    dom.ambientVolumeSlider = document.getElementById('ambient-volume-slider')
+    dom.sfxVolumeSlider = document.getElementById('sfx-volume-slider')
+    dom.musicVolumeValue = document.getElementById('music-volume-value')
+    dom.ambientVolumeValue = document.getElementById('ambient-volume-value')
+    dom.sfxVolumeValue = document.getElementById('sfx-volume-value')
   }
 
   // ── WebSocket ──
@@ -706,6 +721,9 @@
     if (!volumeDragging) {
       dom.volumeSlider.value = pb.volume
     }
+    renderMixerVolume('music', pb.musicVolume == null ? 100 : pb.musicVolume)
+    renderMixerVolume('ambient', pb.ambientVolume == null ? 100 : pb.ambientVolume)
+    renderMixerVolume('sfx', pb.sfxVolume == null ? 100 : pb.sfxVolume)
 
     // Track title
     var track = getActiveTrack()
@@ -760,7 +778,19 @@
   }
 
   function updateToolBarVisibility() {
-    dom.toolBar.hidden = dom.toolAmbient.hidden && dom.toolSoundboard.hidden
+    dom.toolBar.hidden = dom.toolAmbient.hidden && dom.toolSoundboard.hidden && dom.toolMixer.hidden
+  }
+
+  function setMixerOpen(open) {
+    mixerOpen = open
+    dom.mixer.hidden = !open
+    dom.toolMixer.classList.toggle('active', open)
+    dom.toolMixer.setAttribute('aria-expanded', open ? 'true' : 'false')
+    try {
+      localStorage.setItem(MIXER_OPEN_KEY, open ? '1' : '0')
+    } catch (e) {
+      // Private browsing or storage disabled — the drawer just won't persist.
+    }
   }
 
   function renderAmbient() {
@@ -1131,8 +1161,52 @@
   var volumeThrottleTimer = null
   var prevVolumeBeforeMute = 80
 
+  function renderMixerVolume(bus, value) {
+    var slider = dom[bus + 'VolumeSlider']
+    var output = dom[bus + 'VolumeValue']
+    if (slider && mixerDraggingBus !== bus) slider.value = value
+    if (output) output.textContent = value + '%'
+  }
+
+  function bindMixerSlider(bus) {
+    var slider = dom[bus + 'VolumeSlider']
+    var output = dom[bus + 'VolumeValue']
+    if (!slider) return
+    slider.addEventListener('pointerdown', function () {
+      mixerDraggingBus = bus
+    })
+    slider.addEventListener('input', function () {
+      var volume = parseInt(slider.value, 10)
+      state.playback[bus + 'Volume'] = volume
+      if (output) output.textContent = volume + '%'
+      if (!mixerVolumeTimers[bus]) {
+        mixerVolumeTimers[bus] = setTimeout(function () {
+          mixerVolumeTimers[bus] = null
+          send({
+            type: 'set-mixer-volume',
+            payload: { bus: bus, volume: parseInt(slider.value, 10) },
+          })
+        }, 100)
+      }
+    })
+    slider.addEventListener('change', function () {
+      send({
+        type: 'set-mixer-volume',
+        payload: { bus: bus, volume: parseInt(slider.value, 10) },
+      })
+    })
+  }
+
   // ── Event Handlers ──
   function bindEvents() {
+    bindMixerSlider('music')
+    bindMixerSlider('ambient')
+    bindMixerSlider('sfx')
+    function endMixerDrag() {
+      mixerDraggingBus = null
+    }
+    window.addEventListener('pointerup', endMixerDrag)
+    window.addEventListener('pointercancel', endMixerDrag)
     dom.gridDensityToggle.addEventListener('click', function () {
       setGridDensityOpen(dom.gridDensity.hidden)
     })
@@ -1232,6 +1306,10 @@
 
     dom.toolSoundboard.addEventListener('click', function () {
       setSoundboardOpen(!soundboardOpen)
+    })
+
+    dom.toolMixer.addEventListener('click', function () {
+      setMixerOpen(!mixerOpen)
     })
 
     // Layer toggles — event delegation
@@ -1389,6 +1467,14 @@
       // Storage unavailable — fall back to collapsed.
     }
     setSoundboardOpen(storedSoundboardOpen === '1')
+
+    var storedMixerOpen = null
+    try {
+      storedMixerOpen = localStorage.getItem(MIXER_OPEN_KEY)
+    } catch (e) {
+      // Storage unavailable — fall back to collapsed.
+    }
+    setMixerOpen(storedMixerOpen === '1')
 
     bindEvents()
     renderAll()

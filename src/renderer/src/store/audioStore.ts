@@ -4,6 +4,8 @@ import type { AmbientLayerRuntime } from '@/lib/types'
 
 export interface FadeAnimation {
   climateId: string
+  /** The outgoing track, when a climate change is crossfading music. */
+  trackId?: string
   direction: 'in' | 'out'
   durationMs: number
   startedAt: number
@@ -11,9 +13,18 @@ export interface FadeAnimation {
 
 interface AudioStore {
   isPlaying: boolean
+  /** Ephemeral master volume for the live session (0-100). */
   volume: number
+  /** Device-local mixer bus multiplier for music (0-100, never stored in campaigns.json). */
+  musicVolume: number
+  /** Device-local mixer bus multiplier for ambient layers (0-100, never stored in campaigns.json). */
+  ambientVolume: number
+  /** Device-local mixer bus multiplier for soundboard SFX (0-100, never stored in campaigns.json). */
+  sfxVolume: number
   activeClimateId: string | null
   activeTrackId: string | null
+  previousActiveClimateId: string | null
+  previousActiveTrackId: string | null
   isFadingToSilence: boolean
   isShuffled: boolean
   /** True while a user-initiated climate/track load is in flight. */
@@ -31,6 +42,10 @@ interface AudioStore {
 
   setIsPlaying: (isPlaying: boolean) => void
   setVolume: (volume: number) => void
+  setMusicVolume: (volume: number) => void
+  setAmbientVolume: (volume: number) => void
+  setSfxVolume: (volume: number) => void
+  resetMixerVolumes: () => void
   setActiveClimateId: (id: string | null) => void
   setActiveTrackId: (id: string | null) => void
   setIsFadingToSilence: (isFading: boolean) => void
@@ -43,14 +58,52 @@ interface AudioStore {
   setAmbientLayerVolume: (layerId: string, volume: number) => void
   markAmbientLayerTriggered: (layerId: string) => void
   setAmbientLayerSounding: (layerId: string, sounding: boolean) => void
+  setAmbientLayerActiveClip: (layerId: string, clipId: string | null) => void
+  setAmbientLayerProgress: (
+    layerId: string,
+    playbackStartedAt?: number,
+    playbackDurationMs?: number,
+  ) => void
   setAuditioningLayerId: (layerId: string | null) => void
+}
+
+function clampVolume(volume: number, fallback: number): number {
+  return Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) : fallback
+}
+
+function storedVolume(key: string, fallback: number): number {
+  if (typeof localStorage === 'undefined') return fallback
+  try {
+    const stored = localStorage.getItem(key)
+    if (stored === null) return fallback
+    return clampVolume(Number(stored), fallback)
+  } catch {
+    return fallback
+  }
+}
+
+function persistVolume(key: string, volume: number): number {
+  const clamped = clampVolume(volume, 100)
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(key, String(clamped))
+    } catch {
+      // Storage unavailable — keep the updated level in memory for this session.
+    }
+  }
+  return clamped
 }
 
 export const useAudioStore = create<AudioStore>((set) => ({
   isPlaying: false,
   volume: DEFAULTS.volume,
+  musicVolume: storedVolume('ambora:mixer-music', 100),
+  ambientVolume: storedVolume('ambora:mixer-ambient', 100),
+  sfxVolume: storedVolume('ambora:mixer-sfx', 100),
   activeClimateId: null,
   activeTrackId: null,
+  previousActiveClimateId: null,
+  previousActiveTrackId: null,
   isFadingToSilence: false,
   isShuffled: true,
   isTrackLoading: false,
@@ -59,8 +112,28 @@ export const useAudioStore = create<AudioStore>((set) => ({
   auditioningLayerId: null,
 
   setIsPlaying: (isPlaying) => set({ isPlaying }),
-  setVolume: (volume) => set({ volume }),
-  setActiveClimateId: (id) => set({ activeClimateId: id }),
+  setVolume: (volume) => set((state) => ({ volume: clampVolume(volume, state.volume) })),
+  setMusicVolume: (musicVolume) =>
+    set({ musicVolume: persistVolume('ambora:mixer-music', musicVolume) }),
+  setAmbientVolume: (ambientVolume) =>
+    set({ ambientVolume: persistVolume('ambora:mixer-ambient', ambientVolume) }),
+  setSfxVolume: (sfxVolume) => set({ sfxVolume: persistVolume('ambora:mixer-sfx', sfxVolume) }),
+  resetMixerVolumes: () =>
+    set({
+      musicVolume: persistVolume('ambora:mixer-music', 100),
+      ambientVolume: persistVolume('ambora:mixer-ambient', 100),
+      sfxVolume: persistVolume('ambora:mixer-sfx', 100),
+    }),
+  setActiveClimateId: (id) =>
+    set((state) =>
+      state.activeClimateId === id
+        ? state
+        : {
+            previousActiveClimateId: state.activeClimateId,
+            previousActiveTrackId: state.activeTrackId,
+            activeClimateId: id,
+          },
+    ),
   setActiveTrackId: (id) => set({ activeTrackId: id }),
   setIsFadingToSilence: (isFading) => set({ isFadingToSilence: isFading }),
   setIsTrackLoading: (isTrackLoading) => set({ isTrackLoading }),
@@ -111,7 +184,51 @@ export const useAudioStore = create<AudioStore>((set) => ({
       const current = state.ambientRuntime[layerId]
       if (!current || (current.sounding ?? false) === sounding) return state
       return {
-        ambientRuntime: { ...state.ambientRuntime, [layerId]: { ...current, sounding } },
+        ambientRuntime: {
+          ...state.ambientRuntime,
+          [layerId]: {
+            ...current,
+            sounding,
+            ...(sounding
+              ? {}
+              : {
+                  activeClipId: undefined,
+                  playbackStartedAt: undefined,
+                  playbackDurationMs: undefined,
+                }),
+          },
+        },
+      }
+    }),
+
+  setAmbientLayerActiveClip: (layerId, clipId) =>
+    set((state) => {
+      const current = state.ambientRuntime[layerId]
+      const nextClipId = clipId ?? undefined
+      if (!current || current.activeClipId === nextClipId) return state
+      return {
+        ambientRuntime: {
+          ...state.ambientRuntime,
+          [layerId]: { ...current, activeClipId: nextClipId },
+        },
+      }
+    }),
+
+  setAmbientLayerProgress: (layerId, playbackStartedAt, playbackDurationMs) =>
+    set((state) => {
+      const current = state.ambientRuntime[layerId]
+      if (!current) return state
+      if (
+        current.playbackStartedAt === playbackStartedAt &&
+        current.playbackDurationMs === playbackDurationMs
+      ) {
+        return state
+      }
+      return {
+        ambientRuntime: {
+          ...state.ambientRuntime,
+          [layerId]: { ...current, playbackStartedAt, playbackDurationMs },
+        },
       }
     }),
 

@@ -1,4 +1,4 @@
-import { getAudioContext } from './audioContext'
+import { getAudioContext, getAmbientOutputNode, getBusMeterAnalysers } from './audioContext'
 import { localAudioUrl } from '@/lib/localAudioUrl'
 import { AmbientClipSelector, nextDelaySec, sortedClips } from './ambientScheduling'
 import { audioLog, extOf } from './audioLog'
@@ -105,7 +105,10 @@ function sameRuntime(
       left.enabled !== right.enabled ||
       left.volume !== right.volume ||
       left.triggeredAt !== right.triggeredAt ||
-      left.sounding !== right.sounding
+      left.sounding !== right.sounding ||
+      left.activeClipId !== right.activeClipId ||
+      left.playbackStartedAt !== right.playbackStartedAt ||
+      left.playbackDurationMs !== right.playbackDurationMs
     ) {
       return false
     }
@@ -226,7 +229,7 @@ export class AmbientEngine {
       this.ctx = ctx
       this.masterGain = ctx.createGain()
       this.masterGain.gain.value = this.masterVolume01()
-      this.masterGain.connect(ctx.destination)
+      this.masterGain.connect(getAmbientOutputNode())
 
       this.auditionGain = ctx.createGain()
       this.auditionGain.gain.value = 1
@@ -239,14 +242,22 @@ export class AmbientEngine {
   }
 
   private masterVolume01(): number {
-    return useAudioStore.getState().volume / 100
+    const { volume, ambientVolume } = useAudioStore.getState()
+    return (volume / 100) * (ambientVolume / 100)
+  }
+
+  getMeterAnalyser(): AnalyserNode | null {
+    return getBusMeterAnalysers().ambient
   }
 
   private subscribeToVolume(): void {
     this.volumeUnsub?.()
     this.volumeUnsub = useAudioStore.subscribe((state, prev) => {
-      if (state.volume !== prev.volume && this.masterGain) {
-        this.ramp(this.masterGain.gain, state.volume / 100, 0)
+      if (
+        (state.volume !== prev.volume || state.ambientVolume !== prev.ambientVolume) &&
+        this.masterGain
+      ) {
+        this.ramp(this.masterGain.gain, this.masterVolume01(), 0)
       }
     })
   }
@@ -600,7 +611,7 @@ export class AmbientEngine {
     void this.getBuffer(clip).then((buffer) => {
       if (run !== live.run) return
       if (!buffer || stack.disposed || !stack.running || !live.enabled) return
-      this.playClip(live, buffer, false)
+      this.playClip(live, clip.id, buffer, false)
     })
   }
 
@@ -740,7 +751,7 @@ export class AmbientEngine {
       if (run !== live.run) return
       if (!buffer || stack.disposed || !stack.running || !live.enabled) return
       if (live.sources.size > 0) return
-      this.playClip(live, buffer, true)
+      this.playClip(live, clip.id, buffer, true)
     } finally {
       // Only the current run owns the flag; a superseded one already had it
       // cleared by stopLayerSources and must not clear the replacement's.
@@ -789,7 +800,7 @@ export class AmbientEngine {
         return
       }
 
-      const { source } = this.playClip(live, buffer, false)
+      const { source } = this.playClip(live, clip.id, buffer, false)
       // The next delay is measured from when this clip finishes, so the layer
       // never overlaps itself — the behaviour the RFC asked for.
       source.addEventListener('ended', () => this.scheduleNext(stack, live))
@@ -803,7 +814,7 @@ export class AmbientEngine {
    * One layer is one sound source — overlapping a layer with itself turns
    * "a raven" into a flock and makes level control meaningless.
    */
-  private playClip(live: LiveLayer, buffer: AudioBuffer, loop: boolean): Playback {
+  private playClip(live: LiveLayer, clipId: string, buffer: AudioBuffer, loop: boolean): Playback {
     if (live.sources.size > 0) this.chokeLayer(live)
 
     const ctx = this.ctx!
@@ -814,7 +825,8 @@ export class AmbientEngine {
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.loop = loop
-    source.playbackRate.value = randomPlaybackRate(live.layer.pitchVariation)
+    const playbackRate = randomPlaybackRate(live.layer.pitchVariation)
+    source.playbackRate.value = playbackRate
     source.connect(gain)
 
     const playback: Playback = { source, gain }
@@ -829,6 +841,17 @@ export class AmbientEngine {
 
     source.start()
     this.setSounding(live, true)
+    const audioStore = useAudioStore.getState()
+    audioStore.setAmbientLayerActiveClip(live.layer.id, clipId)
+    if (!loop && Number.isFinite(buffer.duration) && buffer.duration > 0) {
+      audioStore.setAmbientLayerProgress(
+        live.layer.id,
+        Date.now(),
+        (buffer.duration / playbackRate) * 1000,
+      )
+    } else {
+      audioStore.setAmbientLayerProgress(live.layer.id, undefined, undefined)
+    }
     return playback
   }
 

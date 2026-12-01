@@ -1,0 +1,101 @@
+﻿# Ambora Development Backlog
+
+This document tracks planned, deferred and proposed functionality.
+Deferral does not mean rejection.
+
+## Working principles
+
+- Prioritize functionality useful during actual RPG sessions.
+- Reuse community contributions where practical.
+- Preserve existing campaign compatibility.
+- Keep persistent defaults separate from live adjustments.
+- Record completed items rather than silently deleting them.
+- Reassess priorities based on actual usage.
+
+## Planned core functionality
+
+| ID  | Feature                                         | Priority | Status             |
+| --- | ----------------------------------------------- | -------- | ------------------ |
+| F01 | Live individual ambient layer volume            | High     | Planned - Task 005 |
+| F02 | Live interval and probability adjustments       | High     | Planned - Task 005 |
+| F03 | Save, load and reset climate variations         | High     | Planned - Task 006 |
+| F04 | Portable campaign backup including audio assets | High     | Planned - Task 007 |
+
+## Deferred functionality
+
+| ID  | Feature                                 | Priority | Implementation source                |
+| --- | --------------------------------------- | -------- | ------------------------------------ |
+| F05 | Soundboard background ducking           | High     | Elettrico mixer branch, a95054d      |
+| F06 | Sequential ambient playback mode        | High     | Elettrico mixer branch               |
+| F07 | Ambient clip reordering                 | High     | Adapt existing reordering mechanisms |
+| F08 | Music playlist play-once mode           | Medium   | Elettrico mixer branch, a95054d      |
+| F09 | Custom Collect Media destination        | Medium   | Elettrico mixer branch               |
+| F10 | Campaign search and keyboard shortcut   | Medium   | Elettrico mixer branch, d957bda      |
+| F11 | Show audio file in Explorer             | Medium   | Elettrico climate controls branch    |
+| F12 | Remember last file picker directory     | Medium   | Elettrico mixer branch               |
+| F13 | YouTube audio level metering            | Medium   | Investigate existing AGC mechanism   |
+| F14 | Reset saved positions confirmation      | Low      | Small usability improvement          |
+| F15 | Campaign loading and probing indicators | Low      | Elettrico climate controls branch    |
+| F16 | Remote synchronization coalescing       | Low      | Elettrico climate controls branch    |
+| F17 | Light theme and contrast improvements   | Low      | Elettrico mixer branch               |
+| F18 | Development latency diagnostics         | Low      | Elettrico climate controls branch    |
+
+## Feature notes
+
+### F03 - Climate variations
+
+Save alternative configurations of the same climate without
+duplicating its audio assets. Support loading variations,
+temporary live changes and restoring authored defaults.
+
+### F04 - Portable campaigns
+
+Existing .ambora exports contain configuration but not local
+audio assets. Implement complete portable backup and restoration.
+
+### F05 - Background ducking
+
+Temporarily lower music and/or ambient volume when soundboard
+effects play, with configurable attenuation and fade duration.
+
+### F06/F07 - Sequential ambient playback
+
+Support ordered clip playback in addition to existing loop,
+random and one-shot modes. Allow clip reordering.
+
+### F13 - YouTube metering
+
+YouTube volume responds to the mixer, but its audio bypasses
+the current Web Audio analysers. Investigate without weakening
+existing security safeguards. Do not display fabricated levels.
+
+## Deferred technical and release work
+
+| ID  | Item                                                | Status                  |
+| --- | --------------------------------------------------- | ----------------------- |
+| T01 | WebSocket, HTTP and remote interface hardening      | Deferred - Task 002-D3  |
+| T02 | Final security acceptance                           | Deferred - Task 002-E   |
+| T03 | Independent fork identity and Windows installer     | Deferred                |
+| T04 | Visible development application identity            | Deferred                |
+| T05 | Remaining development dependency advisories         | Reassess before release |
+| T06 | Outstanding platform-specific security verification | Deferred                |
+
+Keep development access loopback-only until remote access
+safeguards have been addressed. Do not install fork builds
+until application identity and production isolation are verified.
+
+## Community contribution references
+
+- elettrico/feature/climate-card-controls
+- elettrico/feature/general-controls-and-mixer
+
+Preserve contributor attribution when adapting implementations.
+
+## Backlog maintenance
+
+For each new development task:
+
+- Review relevant backlog entries.
+- Record newly discovered features and deferred work.
+- Mark implemented entries complete with task and commit references.
+- Update priorities when justified.

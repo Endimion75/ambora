@@ -17,6 +17,7 @@ export type {
   CollectMediaPathUpdate,
   CollectMediaProgress,
   CampaignMediaType,
+  MixerBus,
   RemoteCommand,
   RemoteStateMessage,
   RemoteFullState,

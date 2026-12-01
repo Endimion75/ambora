@@ -129,6 +129,9 @@ function makeValidRemoteFullState(): RemoteFullState {
       activeTrackId: 'tr-1',
       isPlaying: true,
       volume: 80,
+      musicVolume: 100,
+      ambientVolume: 100,
+      sfxVolume: 100,
       isFadingToSilence: false,
       isShuffled: true,
       fadeAnimations: [{ climateId: 'clim-1', direction: 'in', durationMs: 4000, startedAt: 1000 }],
@@ -1495,6 +1498,12 @@ describe('5. Remote state IPC validation & safe serialization', () => {
       playback: { ...goodState.playback, volume: Number.NaN },
     }
     expect(updateCachedState(withNaN)).toBe(false)
+
+    const withBadMixerVolume = {
+      ...goodState,
+      playback: { ...goodState.playback, musicVolume: Number.POSITIVE_INFINITY },
+    }
+    expect(updateCachedState(withBadMixerVolume)).toBe(false)
 
     // Prototype pollution key in ambientRuntime
     const protoAttack = {
