@@ -379,6 +379,7 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'campaign:inspect-import',
       'campaign:export-archive',
       'campaign:import-archive',
+      'campaign:discard-restored-archive',
       'campaign:pick-folder',
       'campaign:check-audio-paths',
       'campaign:collect-media',

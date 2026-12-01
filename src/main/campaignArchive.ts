@@ -48,7 +48,13 @@ import {
   validateExportedCampaignStructure,
 } from './campaignImportExport'
 import { SUPPORTED_AUDIO_EXTENSIONS, validateLocalAudioPath } from './localAudioPath'
-import { StreamingZipWriter, ZipArchiveReader, type ZipReadLimits } from './zipArchive'
+import {
+  DEFAULT_ZIP_READ_LIMITS,
+  StreamingZipWriter,
+  ZipArchiveReader,
+  type ZipReadLimits,
+} from './zipArchive'
+import { loadCampaigns } from './data'
 
 const ARCHIVE_MANIFEST_ENTRY = 'manifest.json'
 const VALID_MEDIA_TYPES = new Set<CampaignMediaType>(['music', 'ambient', 'sfx'])
@@ -384,35 +390,205 @@ export async function preflightCompleteCampaignExport(
   }
 }
 
-/**
- * Write a complete portable campaign archive (`.ambora.zip`) atomically via a
- * sibling temporary file, streaming deduplicated audio files directly from disk.
- *
- * By default (`allowIncomplete: false`), any missing or unreadable source file
- * aborts before writing the archive so an incomplete backup is never silently
- * presented as complete.
- */
-export async function exportCompleteCampaignArchive(
-  campaign: Campaign,
-  destinationPath: string,
-  appVersion: string,
-  options: ExportCampaignArchiveOptions = {},
-  onProgress?: (progress: CampaignArchiveProgress) => void,
-  preflightOverride?: PreflightCompleteExportResult,
-): Promise<ExportCampaignArchiveResult> {
-  const preflight =
-    preflightOverride ?? (await preflightCompleteCampaignExport(campaign, onProgress))
+export interface ExportCompleteArchiveInternalOptions extends ExportCampaignArchiveOptions {
+  /** Override importer-equivalent ZIP bounds (primarily for small-fixture tests). */
+  limits?: Partial<ZipReadLimits>
+  /** Override maximum manifest JSON bytes (default `MAX_CAMPAIGN_TRANSFER_BYTES`). */
+  maxManifestBytes?: number
+  /** Optional test hook invoked immediately before streaming each audio asset into the ZIP. */
+  onBeforeWriteAsset?: (asset: ArchiveMediaAsset, index: number) => void | Promise<void>
+}
 
+export interface OwnedDirectoryIdentity {
+  dev: number | bigint
+  ino: number | bigint
+}
+
+export interface OwnedRestoreDirectory {
+  campaignId: string
+  userDataDir: string
+  ownedIdentity: OwnedDirectoryIdentity | null
+}
+
+function hasValidDirIdentity(stats: {
+  dev?: number | bigint
+  ino?: number | bigint
+}): stats is OwnedDirectoryIdentity {
+  const { dev, ino } = stats
+  const validDev = typeof dev === 'number' || typeof dev === 'bigint'
+  const validIno = (typeof ino === 'number' && ino !== 0) || (typeof ino === 'bigint' && ino !== 0n)
+  return validDev && validIno
+}
+
+function sameDirIdentity(a: OwnedDirectoryIdentity, b: OwnedDirectoryIdentity): boolean {
+  return a.dev === b.dev && a.ino === b.ino
+}
+
+function estimateCentralDirectoryBytes(
+  manifestEntryName: string,
+  assets: readonly ArchiveMediaAsset[],
+): number {
+  const MAX_U32 = 0xffffffff
+  let total = 46 + Buffer.byteLength(manifestEntryName, 'utf8') + 28
+  for (const asset of assets) {
+    const z64Extra = asset.size >= MAX_U32 ? 28 : 12
+    total += 46 + Buffer.byteLength(asset.archivePath, 'utf8') + z64Extra
+  }
+  return total
+}
+
+/**
+ * Independently verify all required local media references in an archive
+ * campaign payload against declared `assets`:
+ * - Rejects unknown/dangling `mediaAssetId` references regardless of `complete`.
+ * - Rejects archives marked `complete: true` when any local track, ambient clip,
+ *   or soundboard item is missing a `mediaAssetId` or `missingFilesCount > 0`.
+ * - Rejects YouTube tracks carrying a local `mediaAssetId`.
+ * - Rejects declared `assets` not referenced by any campaign item.
+ */
+function verifyManifestMediaReferences(
+  campaign: Record<string, unknown>,
+  assetById: ReadonlyMap<string, ArchiveMediaAsset>,
+  complete: boolean,
+  declaredMissingFilesCount: number | undefined,
+): { ok: true; unresolvedLocalRefCount: number } | { ok: false; error: string } {
+  const referencedAssetIds = new Set<string>()
+  let unresolvedLocalRefCount = 0
+
+  const checkLocalAssetRef = (rawAssetId: unknown, label: string): string | null => {
+    if (typeof rawAssetId === 'string' && rawAssetId.length > 0) {
+      if (!assetById.has(rawAssetId)) {
+        return `Invalid archive manifest: ${label} references unknown audio asset "${rawAssetId}"`
+      }
+      referencedAssetIds.add(rawAssetId)
+      return null
+    }
+    unresolvedLocalRefCount += 1
+    return null
+  }
+
+  const climates = Array.isArray(campaign.climates) ? campaign.climates : []
+  for (let ci = 0; ci < climates.length; ci += 1) {
+    const climate = climates[ci]
+    if (!isPlainObject(climate)) continue
+
+    const tracks = Array.isArray(climate.tracks) ? climate.tracks : []
+    for (let ti = 0; ti < tracks.length; ti += 1) {
+      const track = tracks[ti]
+      if (!isPlainObject(track)) continue
+      if (track.source === 'youtube') {
+        if (typeof track.mediaAssetId === 'string' && track.mediaAssetId.length > 0) {
+          return {
+            ok: false,
+            error: `Invalid archive manifest: climate[${ci}].tracks[${ti}] (YouTube) cannot reference a local media asset`,
+          }
+        }
+        continue
+      }
+      const err = checkLocalAssetRef(track.mediaAssetId, `climate[${ci}].tracks[${ti}]`)
+      if (err) return { ok: false, error: err }
+    }
+
+    const layers = Array.isArray(climate.ambientLayers) ? climate.ambientLayers : []
+    for (let li = 0; li < layers.length; li += 1) {
+      const layer = layers[li]
+      if (!isPlainObject(layer)) continue
+      const clips = Array.isArray(layer.clips) ? layer.clips : []
+      for (let cli = 0; cli < clips.length; cli += 1) {
+        const clip = clips[cli]
+        if (!isPlainObject(clip)) continue
+        const err = checkLocalAssetRef(
+          clip.mediaAssetId,
+          `climate[${ci}].ambientLayers[${li}].clips[${cli}]`,
+        )
+        if (err) return { ok: false, error: err }
+      }
+    }
+  }
+
+  const soundboard = Array.isArray(campaign.soundboard) ? campaign.soundboard : []
+  for (let si = 0; si < soundboard.length; si += 1) {
+    const sound = soundboard[si]
+    if (!isPlainObject(sound)) continue
+    const err = checkLocalAssetRef(sound.mediaAssetId, `soundboard[${si}]`)
+    if (err) return { ok: false, error: err }
+  }
+
+  if (complete) {
+    if (declaredMissingFilesCount !== undefined && declaredMissingFilesCount > 0) {
+      return {
+        ok: false,
+        error: 'Invalid archive: marked complete but declares missing source files',
+      }
+    }
+    if (unresolvedLocalRefCount > 0) {
+      return {
+        ok: false,
+        error: `Invalid archive: marked complete but ${String(unresolvedLocalRefCount)} required local audio reference${unresolvedLocalRefCount === 1 ? '' : 's'} ${unresolvedLocalRefCount === 1 ? 'is' : 'are'} missing`,
+      }
+    }
+  }
+
+  for (const asset of assetById.values()) {
+    if (!referencedAssetIds.has(asset.id)) {
+      return {
+        ok: false,
+        error: `Invalid archive manifest: declared audio asset "${asset.id}" (${asset.archivePath}) is not referenced by the campaign`,
+      }
+    }
+  }
+
+  return { ok: true, unresolvedLocalRefCount }
+}
+
+/**
+ * Validate a prepared archive manifest and asset set against the exact limits
+ * enforced by the importer (`DEFAULT_ZIP_READ_LIMITS`, manifest byte/budget
+ * limits, structure validation, and asset-reference integrity) BEFORE writing
+ * or publishing an archive.
+ */
+export function validatePreparedExportArchive(
+  campaign: Campaign,
+  preflight: PreflightCompleteExportResult,
+  appVersion: string,
+  options: {
+    allowIncomplete?: boolean
+    limits?: Partial<ZipReadLimits>
+    maxManifestBytes?: number
+  } = {},
+):
+  | {
+      ok: true
+      complete: boolean
+      manifest: AmboraArchiveManifest
+      manifestBytes: Buffer
+      limits: ZipReadLimits
+    }
+  | { ok: false; error: string } {
+  const limits: ZipReadLimits = { ...DEFAULT_ZIP_READ_LIMITS, ...options.limits }
+  const maxManifestBytes = options.maxManifestBytes ?? MAX_CAMPAIGN_TRANSFER_BYTES
   const complete = preflight.missingFiles.length === 0
-  if (!complete && !options.allowIncomplete) {
+
+  if (preflight.assets.length > CAMPAIGN_LIMITS.maxTotalMediaEntries) {
     return {
       ok: false,
-      complete: false,
-      exportedAssets: 0,
-      deduplicatedReferences: preflight.deduplicatedReferences,
-      totalAssetBytes: 0,
-      missingFiles: preflight.missingFiles,
-      error: `${String(preflight.missingFiles.length)} audio file${preflight.missingFiles.length === 1 ? '' : 's'} could not be read`,
+      error: `Campaign exceeds maximum archive asset count (${String(CAMPAIGN_LIMITS.maxTotalMediaEntries)})`,
+    }
+  }
+  const totalEntryCount = preflight.assets.length + 1 // manifest.json + audio assets
+  if (totalEntryCount > limits.maxEntries) {
+    return {
+      ok: false,
+      error: `Archive exceeds maximum allowed entry count (${String(limits.maxEntries)})`,
+    }
+  }
+
+  for (const item of preflight.assets) {
+    if (item.asset.size > limits.maxSingleEntryBytes) {
+      return {
+        ok: false,
+        error: `Audio file "${item.asset.fileName}" exceeds maximum allowed archive file size`,
+      }
     }
   }
 
@@ -434,9 +610,88 @@ export async function exportCompleteCampaignArchive(
     campaign: portableCampaign,
   }
 
+  const budgetError = assertJsonSerializable(
+    manifest,
+    new WeakSet(),
+    0,
+    createValidationBudget(maxManifestBytes),
+  )
+  if (budgetError) {
+    return { ok: false, error: `Invalid archive manifest: ${budgetError}` }
+  }
+
+  const structureError = validateExportedCampaignStructure(
+    manifest.campaign as unknown as Record<string, unknown>,
+  )
+  if (structureError) {
+    return { ok: false, error: `Invalid archive manifest: ${structureError}` }
+  }
+
+  const assetById = new Map(manifest.assets.map((asset) => [asset.id, asset]))
+  const refCheck = verifyManifestMediaReferences(
+    manifest.campaign as unknown as Record<string, unknown>,
+    assetById,
+    manifest.ambora.complete,
+    manifest.ambora.missingFilesCount,
+  )
+  if (!refCheck.ok) {
+    return { ok: false, error: refCheck.error }
+  }
+
   const manifestJson = JSON.stringify(manifest, null, 2)
   const manifestBytes = Buffer.from(manifestJson, 'utf8')
-  if (manifestBytes.byteLength > MAX_CAMPAIGN_TRANSFER_BYTES) {
+  if (manifestBytes.byteLength > maxManifestBytes) {
+    return { ok: false, error: 'Campaign manifest exceeds maximum export size' }
+  }
+  if (manifestBytes.byteLength > limits.maxSingleEntryBytes) {
+    return { ok: false, error: 'Campaign manifest exceeds maximum archive entry size' }
+  }
+
+  const totalUncompressedBytes = manifestBytes.byteLength + preflight.totalAssetBytes
+  if (totalUncompressedBytes > limits.maxTotalUncompressedBytes) {
+    return {
+      ok: false,
+      error: 'Campaign backup exceeds maximum allowed total archive size',
+    }
+  }
+
+  const estimatedCdBytes = estimateCentralDirectoryBytes(ARCHIVE_MANIFEST_ENTRY, manifest.assets)
+  if (estimatedCdBytes > limits.maxCentralDirectoryBytes) {
+    return {
+      ok: false,
+      error: 'Campaign backup central directory exceeds maximum allowed size',
+    }
+  }
+
+  return { ok: true, complete, manifest, manifestBytes, limits }
+}
+
+/**
+ * Write a complete portable campaign archive (`.ambora.zip`) atomically via a
+ * sibling temporary file, streaming deduplicated audio files directly from disk.
+ *
+ * - Enforces the importer's archive size, entry count, and manifest validation
+ *   limits before creating or publishing the archive.
+ * - Verifies byte length, CRC-32, AND SHA-256 during the actual write pass so
+ *   written bytes are guaranteed to match `manifest.json`.
+ * - Preserves any existing file at `destinationPath` if export fails.
+ * - By default (`allowIncomplete: false`), any missing or unreadable source file
+ *   aborts before writing the archive so an incomplete backup is never silently
+ *   presented as complete.
+ */
+export async function exportCompleteCampaignArchive(
+  campaign: Campaign,
+  destinationPath: string,
+  appVersion: string,
+  options: ExportCompleteArchiveInternalOptions = {},
+  onProgress?: (progress: CampaignArchiveProgress) => void,
+  preflightOverride?: PreflightCompleteExportResult,
+): Promise<ExportCampaignArchiveResult> {
+  const preflight =
+    preflightOverride ?? (await preflightCompleteCampaignExport(campaign, onProgress))
+
+  const complete = preflight.missingFiles.length === 0
+  if (!complete && !options.allowIncomplete) {
     return {
       ok: false,
       complete: false,
@@ -444,9 +699,28 @@ export async function exportCompleteCampaignArchive(
       deduplicatedReferences: preflight.deduplicatedReferences,
       totalAssetBytes: 0,
       missingFiles: preflight.missingFiles,
-      error: 'Campaign manifest exceeds maximum export size',
+      error: `${String(preflight.missingFiles.length)} audio file${preflight.missingFiles.length === 1 ? '' : 's'} could not be read`,
     }
   }
+
+  const prepared = validatePreparedExportArchive(campaign, preflight, appVersion, {
+    allowIncomplete: options.allowIncomplete,
+    limits: options.limits,
+    maxManifestBytes: options.maxManifestBytes,
+  })
+  if (!prepared.ok) {
+    return {
+      ok: false,
+      complete: false,
+      exportedAssets: 0,
+      deduplicatedReferences: preflight.deduplicatedReferences,
+      totalAssetBytes: 0,
+      missingFiles: preflight.missingFiles,
+      error: prepared.error,
+    }
+  }
+
+  const { manifestBytes, limits } = prepared
 
   const tempPath = join(
     dirname(destinationPath),
@@ -478,7 +752,11 @@ export async function exportCompleteCampaignArchive(
 
     await writer.addBufferEntry(ARCHIVE_MANIFEST_ENTRY, manifestBytes, { compress: true })
 
-    for (const item of preflight.assets) {
+    for (let i = 0; i < preflight.assets.length; i += 1) {
+      const item = preflight.assets[i]
+      if (options.onBeforeWriteAsset) {
+        await options.onBeforeWriteAsset(item.asset, i)
+      }
       await writer.addStoredFileEntry(
         item.asset.archivePath,
         item.sourcePath,
@@ -491,9 +769,14 @@ export async function exportCompleteCampaignArchive(
           }
         },
         item.mtime,
+        item.asset.sha256,
       )
       completedFiles += 1
       emitWrite('writing')
+    }
+
+    if (writer.getCentralDirectoryByteSize() > limits.maxCentralDirectoryBytes) {
+      throw new Error('Campaign backup central directory exceeds maximum allowed size')
     }
 
     await writer.finalize()
@@ -714,6 +997,16 @@ function validateManifestObject(
     }
   }
 
+  const refCheck = verifyManifestMediaReferences(
+    parsed.campaign,
+    assetById,
+    parsed.ambora.complete,
+    parsed.ambora.missingFilesCount as number | undefined,
+  )
+  if (!refCheck.ok) {
+    return { ok: false, error: refCheck.error }
+  }
+
   return {
     ok: true,
     value: {
@@ -824,52 +1117,169 @@ export async function inspectCampaignArchive(
 }
 
 /**
- * Safely remove a newly created campaign directory under
- * `<userData>/ambora-data/campaigns/<campaignId>` after verifying symlink/junction
- * safety and resolved containment. Never touches any other campaign directory.
+ * Determine whether any campaign in `campaigns` has `id === campaignId` or
+ * references any local audio path residing inside `campaignDir`.
  */
-async function safeCleanupFailedRestoreDir(
-  userDataDir: string,
+export function isCampaignOrMediaReferenced(
+  campaigns: readonly Campaign[],
   campaignId: string,
+  campaignDir: string,
+): boolean {
+  for (const campaign of campaigns) {
+    if (campaign.id === campaignId) return true
+    for (const climate of campaign.climates) {
+      for (const track of climate.tracks) {
+        if (
+          track.source === 'local' &&
+          typeof track.localFilePath === 'string' &&
+          track.localFilePath.length > 0 &&
+          isInside(campaignDir, track.localFilePath)
+        ) {
+          return true
+        }
+      }
+      for (const layer of climate.ambientLayers ?? []) {
+        for (const clip of layer.clips) {
+          if (
+            typeof clip.localFilePath === 'string' &&
+            clip.localFilePath.length > 0 &&
+            isInside(campaignDir, clip.localFilePath)
+          ) {
+            return true
+          }
+        }
+      }
+    }
+    for (const sound of campaign.soundboard ?? []) {
+      if (
+        typeof sound.localFilePath === 'string' &&
+        sound.localFilePath.length > 0 &&
+        isInside(campaignDir, sound.localFilePath)
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Safely remove a newly created campaign directory under
+ * `<userData>/ambora-data/campaigns/<campaignId>` ONLY after re-verifying
+ * managed-directory containment, non-symlink directory type, `dev`/`ino`
+ * ownership identity (when captured at creation), and resolved realpath
+ * containment. Never touches any other campaign directory.
+ */
+async function safeCleanupOwnedRestoreDir(
+  record: OwnedRestoreDirectory,
   fsOps: CollectMediaFsOps,
-): Promise<void> {
+): Promise<{ cleaned: boolean; reason?: string }> {
   try {
+    const campaignId = validateManagedCampaignId(record.campaignId)
     const verifiedCampaignsDir = await verifyManagedDirectoryChain(
-      userDataDir,
+      record.userDataDir,
       ['ambora-data', 'campaigns'],
       false,
       fsOps,
     )
-    if (!verifiedCampaignsDir) return
+    if (!verifiedCampaignsDir) {
+      return { cleaned: false, reason: 'Managed campaigns directory could not be verified' }
+    }
 
     const campaignDir = join(verifiedCampaignsDir.lexicalPath, campaignId)
     if (
       !isInside(verifiedCampaignsDir.lexicalPath, campaignDir) ||
       campaignDir === verifiedCampaignsDir.lexicalPath
     ) {
-      return
+      return { cleaned: false, reason: 'Restore directory escaped lexical containment' }
     }
     let stats
     try {
       stats = await fsOps.lstat(campaignDir)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return
-      return
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { cleaned: true }
+      }
+      return { cleaned: false, reason: 'Could not inspect restore directory before cleanup' }
     }
-    if (stats.isSymbolicLink() || !stats.isDirectory()) return
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      return { cleaned: false, reason: 'Restore target is no longer a regular directory' }
+    }
+    if (
+      record.ownedIdentity &&
+      (!hasValidDirIdentity(stats) || !sameDirIdentity(stats, record.ownedIdentity))
+    ) {
+      return { cleaned: false, reason: 'Restore directory identity changed before cleanup' }
+    }
 
     const realCampaignDir = await fsOps.realpath(campaignDir)
     if (
       !isInside(verifiedCampaignsDir.realPath, realCampaignDir) ||
       realCampaignDir === verifiedCampaignsDir.realPath
     ) {
-      return
+      return { cleaned: false, reason: 'Restore directory escaped resolved containment' }
     }
 
     await fsOps.rm(campaignDir, { recursive: true, force: true })
+    return { cleaned: true }
   } catch (error) {
     console.warn('[campaign-archive] Failed to clean up incomplete restore directory:', error)
+    return {
+      cleaned: false,
+      reason: error instanceof Error ? error.message : 'Failed to clean up restore directory',
+    }
   }
+}
+
+/**
+ * Safely discard an extracted archive restore directory when final campaign
+ * registration or persistence fails.
+ *
+ * Fail-closed safeguards:
+ * - Refuses deletion if persisted `campaigns.json` cannot be read/verified.
+ * - Never deletes media if ANY existing or newly registered campaign has
+ *   `id === record.campaignId` or references a path inside the restore folder.
+ * - Reuses managed-directory containment and `dev`/`ino` ownership verification.
+ */
+export async function discardUnregisteredRestoreDir(
+  record: OwnedRestoreDirectory,
+  options?: {
+    fsOps?: Partial<CollectMediaFsOps>
+    loadPersistedCampaigns?: typeof loadCampaigns
+  },
+): Promise<{ cleaned: boolean; reason?: string }> {
+  const fsOps: CollectMediaFsOps = options?.fsOps
+    ? { ...DEFAULT_FS_OPS, ...options.fsOps }
+    : DEFAULT_FS_OPS
+  const loadPersisted = options?.loadPersistedCampaigns ?? loadCampaigns
+
+  const loaded = loadPersisted()
+  if (loaded.error) {
+    return {
+      cleaned: false,
+      reason: 'Could not verify persisted campaigns before cleaning up restored media',
+    }
+  }
+
+  const campaignDir = resolve(
+    record.userDataDir,
+    'ambora-data',
+    'campaigns',
+    validateManagedCampaignId(record.campaignId),
+  )
+  if (isCampaignOrMediaReferenced(loaded.campaigns, record.campaignId, campaignDir)) {
+    return {
+      cleaned: false,
+      reason: 'Restored media is referenced by a registered campaign',
+    }
+  }
+
+  return safeCleanupOwnedRestoreDir(record, fsOps)
+}
+
+export interface InternalImportArchiveResult extends ImportCampaignArchiveResult {
+  /** Present on success so the main process can track ownership until persistence succeeds. */
+  ownedRestoreDir?: OwnedRestoreDirectory
 }
 
 /**
@@ -891,14 +1301,14 @@ export async function importCompleteCampaignArchive(
     /** Optional test hook called after each extracted asset to simulate mid-import failures. */
     onAfterExtractAsset?: (asset: ArchiveMediaAsset, index: number) => void | Promise<void>
   },
-): Promise<ImportCampaignArchiveResult> {
+): Promise<InternalImportArchiveResult> {
   const fsOps: CollectMediaFsOps = options?.fsOps
     ? { ...DEFAULT_FS_OPS, ...options.fsOps }
     : DEFAULT_FS_OPS
 
   const userDataDir = resolve(app.getPath('userData'))
   const newCampaignId = validateManagedCampaignId(randomUUID())
-  let createdCampaignDir = false
+  let ownedRestoreRecord: OwnedRestoreDirectory | null = null
   let reader: ZipArchiveReader | null = null
 
   try {
@@ -934,7 +1344,24 @@ export async function importCompleteCampaignArchive(
       throw new Error('Campaign restore directory escaped managed storage')
     }
     await fsOps.mkdir(campaignDirPath)
-    createdCampaignDir = true
+    const createdDirStats = await fsOps.lstat(campaignDirPath)
+    if (createdDirStats.isSymbolicLink() || !createdDirStats.isDirectory()) {
+      throw new Error('Created campaign restore directory is invalid')
+    }
+    const realCreatedDir = await fsOps.realpath(campaignDirPath)
+    if (
+      !isInside(verifiedCampaignsDir.realPath, realCreatedDir) ||
+      realCreatedDir === verifiedCampaignsDir.realPath
+    ) {
+      throw new Error('Created campaign restore directory escaped managed storage')
+    }
+    ownedRestoreRecord = {
+      campaignId: newCampaignId,
+      userDataDir,
+      ownedIdentity: hasValidDirIdentity(createdDirStats)
+        ? { dev: createdDirStats.dev, ino: createdDirStats.ino }
+        : null,
+    }
 
     const totalFiles = manifest.assets.length
     let completedFiles = 0
@@ -1068,6 +1495,7 @@ export async function importCompleteCampaignArchive(
     return {
       ok: true,
       campaign: deserialized.campaign,
+      ownedRestoreDir: ownedRestoreRecord,
       warnings,
       restoredAssets: manifest.assets.length,
       restoredBytes: totalAssetBytes,
@@ -1079,8 +1507,8 @@ export async function importCompleteCampaignArchive(
       await reader.close()
       reader = null
     }
-    if (createdCampaignDir) {
-      await safeCleanupFailedRestoreDir(userDataDir, newCampaignId, fsOps)
+    if (ownedRestoreRecord) {
+      await safeCleanupOwnedRestoreDir(ownedRestoreRecord, fsOps)
     }
     return {
       ok: false,

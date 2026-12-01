@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   existsSync,
@@ -42,10 +43,12 @@ vi.mock('electron', () => ({
 }))
 
 import {
+  discardUnregisteredRestoreDir,
   exportCompleteCampaignArchive,
   importCompleteCampaignArchive,
   inspectCampaignArchive,
 } from '../../src/main/campaignArchive'
+import { useCampaignStore } from '../../src/renderer/src/store/campaignStore'
 
 /** Build a synthetic raw ZIP buffer with customizable fields to test unsafe archive rejection. */
 function buildCraftedZip(
@@ -928,5 +931,568 @@ describe('F04-B: complete portable campaign export, restore, deduplication, and 
       expect(readFileSync(join(extractDir, 'manifest.json'))).toEqual(dataA)
       expect(readFileSync(join(extractDir, 'media', 'music', 'stored.mp3'))).toEqual(dataB)
     }
+  })
+
+  describe('review finding 1: export/import consistency, write-pass SHA-256, and destination preservation', () => {
+    it('enforces importer size, entry count, central-directory, and manifest limits during export and preserves existing destination backups', async () => {
+      const file1 = join(sourceDir, 'one.mp3')
+      const file2 = join(sourceDir, 'two.wav')
+      writeFileSync(file1, Buffer.alloc(64, 0x11))
+      writeFileSync(file2, Buffer.alloc(64, 0x22))
+
+      const campaign = makeRichCampaign({
+        tavernTrack: file1,
+        battleTrack: file2,
+        rainClip: file1,
+        thunderClip: file2,
+        doorSfx: file1,
+      })
+
+      const existingDest = join(archiveDir, 'existing-backup.ambora.zip')
+      const existingBytes = Buffer.from('PREVIOUS-GOOD-BACKUP-BYTES')
+      writeFileSync(existingDest, existingBytes)
+
+      // 1. Single entry byte limit exceeded
+      const singleExceeded = await exportCompleteCampaignArchive(campaign, existingDest, '0.10.0', {
+        limits: { maxSingleEntryBytes: 32 },
+      })
+      expect(singleExceeded.ok).toBe(false)
+      expect(singleExceeded.error).toMatch(/maximum allowed archive file size/i)
+      expect(readFileSync(existingDest)).toEqual(existingBytes)
+
+      // 2. Total uncompressed archive limit exceeded (manifest + audio > limit)
+      const totalExceeded = await exportCompleteCampaignArchive(campaign, existingDest, '0.10.0', {
+        limits: { maxTotalUncompressedBytes: 256 },
+      })
+      expect(totalExceeded.ok).toBe(false)
+      expect(totalExceeded.error).toMatch(/maximum allowed total archive size/i)
+      expect(readFileSync(existingDest)).toEqual(existingBytes)
+
+      // 3. Entry count limit exceeded (manifest.json + 2 assets = 3 > 2)
+      const entryCountExceeded = await exportCompleteCampaignArchive(
+        campaign,
+        existingDest,
+        '0.10.0',
+        { limits: { maxEntries: 2 } },
+      )
+      expect(entryCountExceeded.ok).toBe(false)
+      expect(entryCountExceeded.error).toMatch(/maximum allowed entry count/i)
+      expect(readFileSync(existingDest)).toEqual(existingBytes)
+
+      // 4. Central directory byte limit exceeded
+      const cdExceeded = await exportCompleteCampaignArchive(campaign, existingDest, '0.10.0', {
+        limits: { maxCentralDirectoryBytes: 32 },
+      })
+      expect(cdExceeded.ok).toBe(false)
+      expect(cdExceeded.error).toMatch(/central directory exceeds maximum/i)
+      expect(readFileSync(existingDest)).toEqual(existingBytes)
+
+      // 5. Manifest JSON byte limit exceeded
+      const manifestExceeded = await exportCompleteCampaignArchive(
+        campaign,
+        existingDest,
+        '0.10.0',
+        { maxManifestBytes: 64 },
+      )
+      expect(manifestExceeded.ok).toBe(false)
+      expect(manifestExceeded.error).toMatch(/maximum/i)
+      expect(readFileSync(existingDest)).toEqual(existingBytes)
+
+      // No stray temp files left alongside existingDest
+      const remaining = (await import('node:fs')).readdirSync(archiveDir)
+      expect(remaining).toEqual(['existing-backup.ambora.zip'])
+    })
+
+    it('verifies SHA-256 as well as CRC-32 and byte length during the archive-writing pass and preserves destination on failure', async () => {
+      const audioPath = join(sourceDir, 'mutable.mp3')
+      writeFileSync(audioPath, Buffer.from('original-audio-bytes-123456'))
+
+      const campaign = makeRichCampaign({
+        tavernTrack: audioPath,
+        battleTrack: audioPath,
+        rainClip: audioPath,
+        thunderClip: audioPath,
+        doorSfx: audioPath,
+      })
+
+      const existingDest = join(archiveDir, 'keep-existing.ambora.zip')
+      const existingBytes = Buffer.from('EXISTING-BACKUP-MUST-SURVIVE')
+      writeFileSync(existingDest, existingBytes)
+
+      // Mutate source file to same byte length between preflight and write pass
+      const writeFailed = await exportCompleteCampaignArchive(campaign, existingDest, '0.10.0', {
+        onBeforeWriteAsset: () => {
+          writeFileSync(audioPath, Buffer.from('TAMPERED-audio-bytes-123456'))
+        },
+      })
+      expect(writeFailed.ok).toBe(false)
+      expect(writeFailed.error).toMatch(/changed while creating archive/i)
+      expect(readFileSync(existingDest)).toEqual(existingBytes)
+
+      // Independently prove SHA-256 mismatch is rejected even when byte length and CRC-32 match
+      const directZip = join(archiveDir, 'sha256-direct.zip')
+      const payload = Buffer.from('exact-matching-crc-and-size')
+      writeFileSync(audioPath, payload)
+      const writer = await StreamingZipWriter.create(directZip, 'wx')
+      try {
+        await expect(
+          writer.addStoredFileEntry(
+            'media/music/mutable.mp3',
+            audioPath,
+            payload.length,
+            crc32(payload) >>> 0,
+            undefined,
+            undefined,
+            '0'.repeat(64), // wrong SHA-256 while size & CRC-32 are exact
+          ),
+        ).rejects.toThrow(/changed while creating archive/i)
+      } finally {
+        await writer.abort()
+      }
+    })
+  })
+
+  describe('review finding 2: archive completeness and unused asset rejection', () => {
+    function sha256Hex(buf: Buffer): string {
+      return createHash('sha256').update(buf).digest('hex')
+    }
+
+    it('rejects archives marked complete when any required local media reference is absent or unresolved', async () => {
+      const audioA = Buffer.from('valid-audio-a')
+      const assetA = {
+        id: 'asset-0001',
+        archivePath: 'media/music/a.mp3',
+        mediaType: 'music' as const,
+        fileName: 'a.mp3',
+        size: audioA.length,
+        sha256: sha256Hex(audioA),
+      }
+
+      const invalidCases: Array<{
+        label: string
+        manifest: Record<string, unknown>
+        files: Array<{ name: string; data: Buffer }>
+        expected: RegExp
+      }> = [
+        {
+          label: 'complete archive with local track missing mediaAssetId',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: true,
+            },
+            assets: [assetA],
+            campaign: {
+              name: 'Broken Complete',
+              climates: [
+                {
+                  name: 'Hall',
+                  color: '#7B93F5',
+                  icon: 'Castle',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    { title: 'Good', source: 'local', mediaAssetId: 'asset-0001', order: 0 },
+                    { title: 'Missing Asset Ref', source: 'local', order: 1 },
+                  ],
+                },
+              ],
+            },
+          },
+          files: [{ name: 'media/music/a.mp3', data: audioA }],
+          expected: /marked complete.*missing/i,
+        },
+        {
+          label: 'complete archive with ambient clip missing mediaAssetId',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: true,
+            },
+            assets: [assetA],
+            campaign: {
+              name: 'Broken Clip Complete',
+              climates: [
+                {
+                  name: 'Forest',
+                  color: '#2D9A5D',
+                  icon: 'TreePine',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    { title: 'Good', source: 'local', mediaAssetId: 'asset-0001', order: 0 },
+                  ],
+                  ambientLayers: [
+                    {
+                      name: 'Wind',
+                      mode: 'loop',
+                      enabled: true,
+                      volume: 60,
+                      clipOrder: 'shuffle',
+                      minDelaySec: 5,
+                      maxDelaySec: 15,
+                      order: 0,
+                      clips: [{ title: 'Missing Clip', order: 0 }],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          files: [{ name: 'media/music/a.mp3', data: audioA }],
+          expected: /marked complete.*missing/i,
+        },
+        {
+          label: 'complete archive with soundboard item missing mediaAssetId',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: true,
+            },
+            assets: [assetA],
+            campaign: {
+              name: 'Broken SFX Complete',
+              climates: [
+                {
+                  name: 'Hall',
+                  color: '#7B93F5',
+                  icon: 'Castle',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    { title: 'Good', source: 'local', mediaAssetId: 'asset-0001', order: 0 },
+                  ],
+                },
+              ],
+              soundboard: [{ name: 'Missing SFX', volume: 70, playbackMode: 'restart', order: 0 }],
+            },
+          },
+          files: [{ name: 'media/music/a.mp3', data: audioA }],
+          expected: /marked complete.*missing/i,
+        },
+        {
+          label: 'dangling mediaAssetId even on incomplete archive',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: false,
+              missingFilesCount: 1,
+            },
+            assets: [],
+            campaign: {
+              name: 'Dangling Ref',
+              climates: [
+                {
+                  name: 'Hall',
+                  color: '#7B93F5',
+                  icon: 'Castle',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    { title: 'Broken', source: 'local', mediaAssetId: 'asset-9999', order: 0 },
+                  ],
+                },
+              ],
+            },
+          },
+          files: [],
+          expected: /unknown audio asset "asset-9999"/i,
+        },
+        {
+          label: 'complete archive with contradicting missingFilesCount > 0',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: true,
+              missingFilesCount: 1,
+            },
+            assets: [assetA],
+            campaign: {
+              name: 'Contradictory Complete',
+              climates: [
+                {
+                  name: 'Hall',
+                  color: '#7B93F5',
+                  icon: 'Castle',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    { title: 'Good', source: 'local', mediaAssetId: 'asset-0001', order: 0 },
+                  ],
+                },
+              ],
+            },
+          },
+          files: [{ name: 'media/music/a.mp3', data: audioA }],
+          expected: /marked complete but declares missing/i,
+        },
+        {
+          label: 'unused declared asset in manifest.assets',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: true,
+            },
+            assets: [assetA],
+            campaign: {
+              name: 'Unused Asset',
+              climates: [
+                {
+                  name: 'Hall',
+                  color: '#7B93F5',
+                  icon: 'Castle',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    {
+                      title: 'YouTube Only',
+                      source: 'youtube',
+                      youtubeVideoId: 'dQw4w9WgXcQ',
+                      order: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          files: [{ name: 'media/music/a.mp3', data: audioA }],
+          expected: /not referenced by the campaign/i,
+        },
+        {
+          label: 'YouTube track carrying stray mediaAssetId',
+          manifest: {
+            ambora: {
+              format: AMBORA_ARCHIVE_FORMAT,
+              archiveVersion: AMBORA_ARCHIVE_VERSION,
+              version: AMBORA_FILE_VERSION,
+              exportedAt: '2026-01-01T00:00:00.000Z',
+              appVersion: '0.10.0',
+              complete: true,
+            },
+            assets: [assetA],
+            campaign: {
+              name: 'Bad YouTube Ref',
+              climates: [
+                {
+                  name: 'Hall',
+                  color: '#7B93F5',
+                  icon: 'Castle',
+                  order: 0,
+                  crossfadeDuration: 4,
+                  tracks: [
+                    {
+                      title: 'YouTube With Asset',
+                      source: 'youtube',
+                      youtubeVideoId: 'dQw4w9WgXcQ',
+                      mediaAssetId: 'asset-0001',
+                      order: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+          files: [{ name: 'media/music/a.mp3', data: audioA }],
+          expected: /YouTube.*cannot reference a local media asset/i,
+        },
+      ]
+
+      for (let i = 0; i < invalidCases.length; i += 1) {
+        const tc = invalidCases[i]
+        const zipPath = join(archiveDir, `completeness-${i}.ambora.zip`)
+        writeFileSync(
+          zipPath,
+          buildCraftedZip([
+            { name: 'manifest.json', data: Buffer.from(JSON.stringify(tc.manifest), 'utf8') },
+            ...tc.files,
+          ]),
+        )
+
+        const inspected = await inspectCampaignArchive(zipPath)
+        expect(inspected.ok, `inspect should reject: ${tc.label}`).toBe(false)
+        if (!inspected.ok) expect(inspected.error).toMatch(tc.expected)
+
+        const imported = await importCompleteCampaignArchive(zipPath)
+        expect(imported.ok, `import should reject: ${tc.label}`).toBe(false)
+        expect(imported.error).toMatch(tc.expected)
+      }
+    })
+  })
+
+  describe('review finding 3: restoration handoff, persistence acknowledgement, and safe cleanup', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      useCampaignStore.setState({ campaigns: [], activeCampaignId: null, isLoaded: true })
+    })
+
+    it('rolls back store state and cleans up unregistered media directory when persistence fails', async () => {
+      const audioPath = join(sourceDir, 'restore-fail.mp3')
+      writeFileSync(audioPath, Buffer.from('restore-fail-audio-content'))
+      const sourceCampaign = makeRichCampaign({
+        tavernTrack: audioPath,
+        battleTrack: audioPath,
+        rainClip: audioPath,
+        thunderClip: audioPath,
+        doorSfx: audioPath,
+      })
+
+      const archivePath = join(archiveDir, 'handoff-test.ambora.zip')
+      const exported = await exportCompleteCampaignArchive(sourceCampaign, archivePath, '0.10.0')
+      expect(exported.ok).toBe(true)
+
+      // Seed an existing campaign directory that must remain untouched
+      const existingDir = join(mockUserDataDir, 'ambora-data', 'campaigns', 'camp-existing')
+      mkdirSync(existingDir, { recursive: true })
+      writeFileSync(join(existingDir, 'keep.txt'), 'existing-data')
+
+      const restored = await importCompleteCampaignArchive(archivePath)
+      expect(restored.ok).toBe(true)
+      expect(restored.campaign).toBeDefined()
+      expect(restored.ownedRestoreDir).toBeDefined()
+      if (!restored.campaign || !restored.ownedRestoreDir) return
+
+      const restoredDir = join(mockUserDataDir, 'ambora-data', 'campaigns', restored.campaign.id)
+      expect(existsSync(restoredDir)).toBe(true)
+
+      // Simulate persistence failure (ENOSPC) when registering the restored campaign
+      vi.stubGlobal('window', {
+        api: {
+          platform: process.platform,
+          saveCampaigns: vi.fn(async () => ({
+            ok: false,
+            error: 'ENOSPC: no space left on device',
+          })),
+        },
+      })
+      useCampaignStore.setState({ campaigns: [], activeCampaignId: null, isLoaded: true })
+
+      const regResult = await useCampaignStore.getState().importCampaign(restored.campaign)
+      expect(regResult.ok).toBe(false)
+      expect(regResult.error).toMatch(/ENOSPC/)
+      // Campaign was rolled back from store state
+      expect(useCampaignStore.getState().campaigns).toEqual([])
+
+      // Discard unregistered restore directory cleanly (persisted campaigns list does not include it)
+      const cleanup = await discardUnregisteredRestoreDir(restored.ownedRestoreDir, {
+        loadPersistedCampaigns: () => ({ campaigns: [] }),
+      })
+      expect(cleanup.cleaned).toBe(true)
+      expect(existsSync(restoredDir)).toBe(false)
+      // Pre-existing campaign directory is completely untouched
+      expect(readFileSync(join(existingDir, 'keep.txt'), 'utf8')).toBe('existing-data')
+    })
+
+    it('awaits persistence before succeeding and never deletes media referenced by a registered campaign', async () => {
+      const audioPath = join(sourceDir, 'restore-ok.mp3')
+      writeFileSync(audioPath, Buffer.from('restore-ok-audio-content'))
+      const sourceCampaign = makeRichCampaign({
+        tavernTrack: audioPath,
+        battleTrack: audioPath,
+        rainClip: audioPath,
+        thunderClip: audioPath,
+        doorSfx: audioPath,
+      })
+
+      const archivePath = join(archiveDir, 'handoff-ok.ambora.zip')
+      const exported = await exportCompleteCampaignArchive(sourceCampaign, archivePath, '0.10.0')
+      expect(exported.ok).toBe(true)
+
+      const restored = await importCompleteCampaignArchive(archivePath)
+      expect(restored.ok).toBe(true)
+      if (!restored.campaign || !restored.ownedRestoreDir) return
+
+      const restoredDir = join(mockUserDataDir, 'ambora-data', 'campaigns', restored.campaign.id)
+
+      // Prove importCampaign does NOT resolve until saveCampaigns settles
+      let resolveSave!: (value: { ok: boolean }) => void
+      const savePromise = new Promise<{ ok: boolean }>((resolve) => {
+        resolveSave = resolve
+      })
+      vi.stubGlobal('window', {
+        api: {
+          platform: process.platform,
+          saveCampaigns: vi.fn(() => savePromise),
+        },
+      })
+      useCampaignStore.setState({ campaigns: [], activeCampaignId: null, isLoaded: true })
+
+      let settled = false
+      const pendingImport = useCampaignStore
+        .getState()
+        .importCampaign(restored.campaign)
+        .then((res) => {
+          settled = true
+          return res
+        })
+
+      await Promise.resolve()
+      expect(settled).toBe(false)
+
+      resolveSave({ ok: true })
+      const finalRes = await pendingImport
+      expect(finalRes.ok).toBe(true)
+      expect(useCampaignStore.getState().campaigns).toHaveLength(1)
+
+      // 1. Refuse cleanup when campaign ID is registered in persisted campaigns
+      const refusedById = await discardUnregisteredRestoreDir(restored.ownedRestoreDir, {
+        loadPersistedCampaigns: () => ({ campaigns: [restored.campaign!] }),
+      })
+      expect(refusedById.cleaned).toBe(false)
+      expect(existsSync(restoredDir)).toBe(true)
+
+      // 2. Refuse cleanup when another existing campaign references a media file inside restoredDir
+      const otherReferencingCampaign: Campaign = {
+        ...restored.campaign,
+        id: 'camp-other-owner',
+      }
+      const refusedByPath = await discardUnregisteredRestoreDir(restored.ownedRestoreDir, {
+        loadPersistedCampaigns: () => ({ campaigns: [otherReferencingCampaign] }),
+      })
+      expect(refusedByPath.cleaned).toBe(false)
+      expect(existsSync(restoredDir)).toBe(true)
+
+      // 3. Fail closed when persisted campaigns.json cannot be read
+      const refusedOnCorrupt = await discardUnregisteredRestoreDir(restored.ownedRestoreDir, {
+        loadPersistedCampaigns: () => ({ campaigns: [], error: 'Corrupt campaigns.json' }),
+      })
+      expect(refusedOnCorrupt.cleaned).toBe(false)
+      expect(existsSync(restoredDir)).toBe(true)
+
+      // 4. Refuse cleanup when directory identity (dev/ino) changed
+      const refusedOnIdentity = await discardUnregisteredRestoreDir(
+        {
+          ...restored.ownedRestoreDir,
+          ownedIdentity: { dev: 999_999, ino: 999_999 },
+        },
+        { loadPersistedCampaigns: () => ({ campaigns: [] }) },
+      )
+      expect(refusedOnIdentity.cleaned).toBe(false)
+      expect(refusedOnIdentity.reason).toMatch(/identity changed/i)
+      expect(existsSync(restoredDir)).toBe(true)
+    })
   })
 })

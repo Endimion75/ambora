@@ -695,7 +695,32 @@ Remaining limitations:
   - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
   - ESLint on all 22 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 21 files; pre-existing Windows CRLF warnings only on `diagnosticsStore.ts`).
   - `npm run build`: **Pass** (`out/main/index.js` `261.75 kB`, `out/preload/index.js` `5.19 kB`, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
-  - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (Electron not launched during task).
+  - **Runtime acceptance (PASSED — commit `3a8768a`)**: Owner confirmed all **10 Task 007 manual acceptance checks** passed in the isolated `ambora-dev` profile.
+
+### Task 007-R1 — Independent Review Backup Reliability Corrections (2026-12-01)
+
+- **Scope (`dev/campaign-backup`, following commit `3a8768a`)**:
+  - Addressed three focused backup reliability findings from independent source review while preserving the `.ambora.zip` archive format, existing UI, zero new dependencies, and Task 001–007 security boundaries.
+- **1. Export/import consistency (`src/main/campaignArchive.ts`, `src/main/zipArchive.ts`, `src/main/index.ts`)**:
+  - Added shared `validatePreparedExportArchive()` enforcing the importer's exact limits (`DEFAULT_ZIP_READ_LIMITS`: `maxEntries`, `maxSingleEntryBytes`, `maxTotalUncompressedBytes`, `maxCentralDirectoryBytes`; `MAX_CAMPAIGN_TRANSFER_BYTES`; `CAMPAIGN_LIMITS.maxTotalMediaEntries`; JSON-serializable budget; `validateExportedCampaignStructure()`; and reference integrity) before opening the OS Save Dialog in `campaign:export-archive` and before writing/publishing in `exportCompleteCampaignArchive()`.
+  - Extended `StreamingZipWriter.addStoredFileEntry()` to verify **SHA-256** alongside **CRC-32** and **byte length** on every chunk during the actual archive-writing pass so written bytes are guaranteed to match `manifest.json`, and verified exact `getCentralDirectoryByteSize()` before `finalize()` and atomic `rename()`.
+  - Preserved any existing file at the destination path whenever export fails (oversized limits, manifest errors, mid-write source file mutations, or I/O errors remove only the sibling temp file).
+- **2. Archive completeness (`src/main/campaignArchive.ts`)**:
+  - Added independent `verifyManifestMediaReferences()` inside `validateManifestObject()` (governing both `inspectCampaignArchive()` and `importCompleteCampaignArchive()`).
+  - Rejects archives marked `ambora.complete: true` if any required local music track, ambient clip, or soundboard sound lacks a resolved `mediaAssetId` or if `missingFilesCount > 0`.
+  - Rejects any dangling/unknown `mediaAssetId` regardless of `complete`, rejects YouTube tracks carrying a stray `mediaAssetId`, and rejects unused declared assets in `manifest.assets` not referenced by any campaign item.
+  - Preserves explicitly incomplete archive (`complete: false`) support and existing missing-file warnings.
+- **3. Restoration completion (`src/main/campaignArchive.ts`, `src/main/index.ts`, `src/preload/index.ts`, `src/preload/index.d.ts`, `src/renderer/src/store/campaignStore.ts`, `src/renderer/src/components/Sidebar.tsx`)**:
+  - Captured directory ownership (`OwnedRestoreDirectory` with `campaignId`, `userDataDir`, and creation-time `dev`/`ino` identity) on exclusively created restore folders in `importCompleteCampaignArchive()` and tracked pending restores in main process via bounded opaque single-use `restoreToken`s.
+  - Updated `campaignStore.importCampaign()` to await `window.api.saveCampaigns()` and roll back store state cleanly on validation or disk-persistence failure, so `Sidebar.tsx` only activates the imported campaign and displays restoration success feedback after persistence succeeds.
+  - Added guarded `campaign:discard-restored-archive` IPC (`discardRestoredArchive(restoreToken)`) invoked when final campaign registration or persistence is rejected, preventing unregistered media directories from being left behind.
+  - Hardened `discardUnregisteredRestoreDir()` + `acknowledgePersistedCampaigns()` to evict pending tokens on successful `data:save-campaigns`, fail closed if `loadCampaigns()` reports an error, refuse deletion whenever ANY existing or newly registered campaign matches `campaignId` or references any path inside the restore folder, and re-verify `verifyManagedDirectoryChain()`, non-symlink directory type, `dev`/`ino` identity, and `realpath()` containment before unlinking.
+- **Automated verification (Task 007-R1)**:
+  - Expanded `tests/unit/campaignBackupAndArchive.test.ts` (+5 regression tests covering all export/import limits with small configurable fixtures, destination preservation on failure, write-pass SHA-256 verification, completeness & unused-asset rejection, awaited persistence, rollback + cleanup on persistence failure, and refusal to delete registered/referenced/corrupt/identity-changed restore directories), `tests/unit/preloadBridge.test.ts` (`discardRestoredArchive`, 27 scoped preload keys), and `tests/unit/startupBootstrap.test.ts` (all 17 guarded main IPC handles).
+  - `npm run test`: **48 files, 462 passed** (+5 new regression tests over `3a8768a`'s 457).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 11 touched files: **0 errors, 0 warnings**.
+  - `npm run build`: **Pass** (`out/main/index.js` `275.87 kB`, `out/preload/index.js` `5.31 kB`, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
 
 ## Development Lesson 001 - Validate Before Implementing
 

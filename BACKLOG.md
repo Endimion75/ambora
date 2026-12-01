@@ -14,13 +14,13 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                              |
-| --- | ---------------------------------------------------------- | -------- | --------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)   |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed) |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)   |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)   |
-| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (pending manual sign-off)    |
+| ID  | Feature                                                    | Priority | Status                                                                                      |
+| --- | ---------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                           |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                         |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                           |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                           |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied) |
 
 ## Deferred functionality
 

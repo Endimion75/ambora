@@ -41,6 +41,7 @@ interface AmboraAPI {
     importToken: string,
     onProgress: (progress: CampaignArchiveProgress) => void,
   ): Promise<ImportCampaignArchiveResult>
+  discardRestoredArchive(restoreToken: string): Promise<boolean>
   pickMediaFolder(defaultPath?: string): Promise<string | null>
   checkAudioPaths(paths: string[]): Promise<Record<string, AudioPathCheckEntry>>
   collectCampaignMedia(

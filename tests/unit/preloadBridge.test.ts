@@ -74,6 +74,7 @@ const EXPECTED_API_KEYS = [
   'inspectCampaignImport',
   'exportCampaignArchive',
   'importCampaignArchive',
+  'discardRestoredArchive',
   'pickMediaFolder',
   'checkAudioPaths',
   'collectCampaignMedia',
@@ -193,6 +194,12 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
 
     api.inspectCampaignImport()
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:inspect-import')
+
+    api.discardRestoredArchive('restore-tok-1')
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith(
+      'campaign:discard-restored-archive',
+      'restore-tok-1',
+    )
 
     api.pickMediaFolder('D:\\Audio')
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:pick-folder', 'D:\\Audio')

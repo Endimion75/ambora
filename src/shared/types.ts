@@ -286,6 +286,8 @@ export type InspectedCampaignImport =
 export interface ImportCampaignArchiveResult {
   ok: boolean
   campaign?: Campaign
+  /** Opaque single-use handle for discarding extracted media if final registration fails. */
+  restoreToken?: string
   warnings: string[]
   restoredAssets: number
   restoredBytes: number

@@ -518,7 +518,7 @@ export function Sidebar(): React.JSX.Element {
     if (!importPreview || importingArchive) return
 
     if (importPreview.kind === 'config') {
-      const imported = importCampaign(importPreview.campaign)
+      const imported = await importCampaign(importPreview.campaign)
       if (!imported.ok) {
         setImportPreview(null)
         return
@@ -548,8 +548,11 @@ export function Sidebar(): React.JSX.Element {
         setImportPreview(null)
         return
       }
-      const imported = importCampaign(result.campaign)
+      const imported = await importCampaign(result.campaign)
       if (!imported.ok) {
+        if (result.restoreToken) {
+          await window.api.discardRestoredArchive(result.restoreToken).catch(() => undefined)
+        }
         setImportPreview(null)
         return
       }

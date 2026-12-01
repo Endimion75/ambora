@@ -112,6 +112,8 @@ const api = {
       ipcRenderer.removeListener('campaign:archive-progress', handler)
     }
   },
+  discardRestoredArchive: (restoreToken: string): Promise<boolean> =>
+    ipcRenderer.invoke('campaign:discard-restored-archive', restoreToken),
   pickMediaFolder: (defaultPath?: string): Promise<string | null> =>
     ipcRenderer.invoke('campaign:pick-folder', defaultPath),
   checkAudioPaths: (paths: string[]): Promise<Record<string, AudioPathCheckEntry>> =>

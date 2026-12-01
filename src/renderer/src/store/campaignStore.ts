@@ -42,7 +42,7 @@ interface CampaignStore {
   loadCampaigns: () => Promise<LoadCampaignsResult>
 
   // Campaign CRUD
-  importCampaign: (campaign: Campaign) => { ok: boolean; error?: string }
+  importCampaign: (campaign: Campaign) => Promise<{ ok: boolean; error?: string }>
   createCampaign: (name: string, description?: string) => Campaign
   updateCampaign: (id: string, updates: Partial<Pick<Campaign, 'name' | 'description'>>) => void
   deleteCampaign: (id: string) => void
@@ -350,17 +350,41 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
     return { ...result, campaigns }
   },
 
-  importCampaign: (campaign) => {
+  importCampaign: async (campaign) => {
     const normalized = normalizePitchVariation(campaign)
-    const campaigns = [...get().campaigns, normalized]
-    const validation = validateCampaignsForPersistence(campaigns)
+    const nextCampaigns = [...get().campaigns, normalized]
+    const validation = validateCampaignsForPersistence(nextCampaigns)
     if (!validation.ok) {
-      toast.error(`Cannot import campaign: ${validation.error}`)
-      return { ok: false, error: validation.error }
+      const error = `Cannot import campaign: ${validation.error}`
+      toast.error(error)
+      return { ok: false, error }
     }
-    set({ campaigns })
-    persist(campaigns)
-    return { ok: true }
+    set({ campaigns: nextCampaigns })
+    try {
+      const saveResult = await Promise.resolve(window.api.saveCampaigns(nextCampaigns))
+      if (!saveResult || !saveResult.ok) {
+        const error = saveResult?.error ?? 'Could not save imported campaign to disk.'
+        set((state) => ({
+          campaigns: state.campaigns.filter((candidate) => candidate.id !== normalized.id),
+          activeCampaignId:
+            state.activeCampaignId === normalized.id ? null : state.activeCampaignId,
+        }))
+        toast.error(error)
+        return { ok: false, error }
+      }
+      return { ok: true }
+    } catch (err) {
+      const error =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not save imported campaign to disk.'
+      set((state) => ({
+        campaigns: state.campaigns.filter((candidate) => candidate.id !== normalized.id),
+        activeCampaignId: state.activeCampaignId === normalized.id ? null : state.activeCampaignId,
+      }))
+      toast.error(error)
+      return { ok: false, error }
+    }
   },
 
   createCampaign: (name, description) => {

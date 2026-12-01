@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { Readable, Transform, Writable } from 'node:stream'
@@ -305,7 +306,8 @@ export class StreamingZipWriter {
 
   /**
    * Stream a local file into the ZIP archive using STORE (method 0) with live
-   * size and CRC-32 verification so large audio libraries use constant memory.
+   * byte-length, CRC-32, and optional SHA-256 verification so written bytes are
+   * guaranteed to match the manifest while keeping memory usage constant.
    */
   async addStoredFileEntry(
     entryName: string,
@@ -314,6 +316,7 @@ export class StreamingZipWriter {
     expectedCrc32: number,
     onChunk?: (bytes: number) => void,
     mtime?: Date,
+    expectedSha256?: string,
   ): Promise<void> {
     if (this.closed) throw new Error('ZIP writer is already closed')
     const nameBytes = this.assertUniqueSafeName(entryName)
@@ -332,6 +335,7 @@ export class StreamingZipWriter {
 
     let writtenBytes = 0
     let runningCrc = 0
+    const sha256 = expectedSha256 ? createHash('sha256') : null
 
     const sink = new Writable({
       write: (chunk: Buffer, _encoding, callback) => {
@@ -341,6 +345,7 @@ export class StreamingZipWriter {
           return
         }
         runningCrc = crc32(chunk, runningCrc) >>> 0
+        sha256?.update(chunk)
         writeAll(this.handle, chunk)
           .then(() => {
             this.offset += BigInt(chunk.length)
@@ -353,7 +358,12 @@ export class StreamingZipWriter {
 
     await pipeline(createReadStream(sourcePath, { highWaterMark: CHUNK_SIZE }), sink)
 
-    if (writtenBytes !== expectedSize || runningCrc !== expectedCrc32 >>> 0) {
+    const actualSha256 = sha256?.digest('hex')
+    if (
+      writtenBytes !== expectedSize ||
+      runningCrc !== expectedCrc32 >>> 0 ||
+      (expectedSha256 !== undefined && actualSha256 !== expectedSha256)
+    ) {
       throw new Error('Source audio file changed while creating archive')
     }
 
@@ -367,6 +377,20 @@ export class StreamingZipWriter {
       uncompressedSize: sizeBig,
       localHeaderOffset,
     })
+  }
+
+  /** Compute exact central directory byte size for the currently added entries. */
+  getCentralDirectoryByteSize(): number {
+    let total = 0
+    for (const entry of this.entries) {
+      const needUncomp64 = entry.uncompressedSize >= BigInt(MAX_UINT32)
+      const needComp64 = entry.compressedSize >= BigInt(MAX_UINT32)
+      const needOffset64 = entry.localHeaderOffset >= BigInt(MAX_UINT32)
+      const z64Count = Number(needUncomp64) + Number(needComp64) + Number(needOffset64)
+      const extraLen = z64Count > 0 ? 4 + z64Count * 8 : 0
+      total += 46 + entry.nameBytes.length + extraLen
+    }
+    return total
   }
 
   async finalize(): Promise<void> {

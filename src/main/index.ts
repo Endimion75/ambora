@@ -44,11 +44,15 @@ import {
   validateCampaignExportPayload,
 } from './campaignImportExport'
 import {
+  discardUnregisteredRestoreDir,
   exportCompleteCampaignArchive,
   importCompleteCampaignArchive,
   inspectCampaignArchive,
+  isCampaignOrMediaReferenced,
   preflightCompleteCampaignExport,
   readFileLeadingBytes,
+  validatePreparedExportArchive,
+  type OwnedRestoreDirectory,
 } from './campaignArchive'
 import { isZipMagic } from './zipArchive'
 import { fetchYouTubeTitle } from './youtubeMetadata'
@@ -78,6 +82,10 @@ const audioTokenByPath = new Map<string, string>()
 // to subsequent restore requests (prevents arbitrary path extraction via IPC).
 const MAX_PENDING_ARCHIVE_IMPORTS = 16
 const pendingArchiveImports = new Map<string, string>()
+// Ownership tracking for newly extracted archive restore directories until
+// final campaign registration + persistence succeeds (or cleanup discards them).
+const MAX_PENDING_ARCHIVE_RESTORES = 16
+const pendingArchiveRestores = new Map<string, OwnedRestoreDirectory>()
 
 function rememberPendingArchiveImport(filePath: string): string {
   while (pendingArchiveImports.size >= MAX_PENDING_ARCHIVE_IMPORTS) {
@@ -88,6 +96,27 @@ function rememberPendingArchiveImport(filePath: string): string {
   const token = randomUUID()
   pendingArchiveImports.set(token, filePath)
   return token
+}
+
+function rememberPendingArchiveRestore(record: OwnedRestoreDirectory): string {
+  while (pendingArchiveRestores.size >= MAX_PENDING_ARCHIVE_RESTORES) {
+    const oldest = pendingArchiveRestores.keys().next().value
+    if (oldest === undefined) break
+    pendingArchiveRestores.delete(oldest)
+  }
+  const token = randomUUID()
+  pendingArchiveRestores.set(token, record)
+  return token
+}
+
+function acknowledgePersistedCampaigns(campaigns: readonly Campaign[]): void {
+  if (pendingArchiveRestores.size === 0) return
+  for (const [token, record] of pendingArchiveRestores.entries()) {
+    const campaignDir = join(record.userDataDir, 'ambora-data', 'campaigns', record.campaignId)
+    if (isCampaignOrMediaReferenced(campaigns, record.campaignId, campaignDir)) {
+      pendingArchiveRestores.delete(token)
+    }
+  }
 }
 
 function createWindow(navPolicy: DesktopNavigationPolicy): BrowserWindow {
@@ -153,8 +182,12 @@ function registerIpcHandlers(
     ipcMain,
     'data:save-campaigns',
     isTrustedIpc,
-    (_event, campaigns: Campaign[]) => {
-      return saveCampaigns(campaigns)
+    async (_event, campaigns: Campaign[]) => {
+      const result = await saveCampaigns(campaigns)
+      if (result.ok && Array.isArray(campaigns)) {
+        acknowledgePersistedCampaigns(campaigns)
+      }
+      return result
     },
   )
 
@@ -355,6 +388,22 @@ function registerIpcHandlers(
         }
       }
 
+      const appVersion = app.getVersion()
+      const limitCheck = validatePreparedExportArchive(campaign, preflight, appVersion, {
+        allowIncomplete,
+      })
+      if (!limitCheck.ok) {
+        return {
+          ok: false,
+          complete: false,
+          exportedAssets: 0,
+          deduplicatedReferences: preflight.deduplicatedReferences,
+          totalAssetBytes: 0,
+          missingFiles: preflight.missingFiles,
+          error: limitCheck.error,
+        }
+      }
+
       const safeSuggestedName = sanitizeArchiveFilename(campaign.name)
       const { canceled, filePath } = await dialog.showSaveDialog({
         defaultPath: safeSuggestedName,
@@ -375,7 +424,7 @@ function registerIpcHandlers(
       return exportCompleteCampaignArchive(
         campaign,
         filePath,
-        app.getVersion(),
+        appVersion,
         { allowIncomplete },
         sendProgress,
         preflight,
@@ -441,14 +490,40 @@ function registerIpcHandlers(
       }
       pendingArchiveImports.delete(validatedToken)
 
-      return importCompleteCampaignArchive(archivePath, (progress: CampaignArchiveProgress) => {
-        if (!event.sender.isDestroyed()) {
-          event.sender.send('campaign:archive-progress', {
-            requestId: validatedRequestId,
-            progress,
-          })
-        }
-      })
+      const internalResult = await importCompleteCampaignArchive(
+        archivePath,
+        (progress: CampaignArchiveProgress) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('campaign:archive-progress', {
+              requestId: validatedRequestId,
+              progress,
+            })
+          }
+        },
+      )
+      const { ownedRestoreDir, ...publicResult } = internalResult
+      if (publicResult.ok && ownedRestoreDir) {
+        const restoreToken = rememberPendingArchiveRestore(ownedRestoreDir)
+        return { ...publicResult, restoreToken }
+      }
+      return publicResult
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:discard-restored-archive',
+    isTrustedIpc,
+    async (_event, restoreToken: string): Promise<boolean> => {
+      const validatedToken = validateCollectRequestId(restoreToken)
+      if (!validatedToken) {
+        throw new Error('Invalid archive restore token')
+      }
+      const record = pendingArchiveRestores.get(validatedToken)
+      if (!record) return false
+      pendingArchiveRestores.delete(validatedToken)
+      const cleanup = await discardUnregisteredRestoreDir(record)
+      return cleanup.cleaned
     },
   )
 
