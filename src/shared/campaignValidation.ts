@@ -5,6 +5,8 @@ import type {
   AmbientMode,
   Campaign,
   Climate,
+  MusicPlaybackMode,
+  MusicTrackOrder,
   SoundboardPlaybackMode,
   SoundboardSound,
   Track,
@@ -50,6 +52,8 @@ export const CAMPAIGN_LIMITS = {
 } as const
 
 export const VALID_TRACK_SOURCES = new Set<Track['source']>(['youtube', 'local'])
+export const VALID_MUSIC_PLAYBACK_MODES = new Set<MusicPlaybackMode>(['loop', 'once'])
+export const VALID_MUSIC_TRACK_ORDERS = new Set<MusicTrackOrder>(['sequential', 'shuffle'])
 export const VALID_AMBIENT_MODES = new Set<AmbientMode>(['loop', 'random', 'oneshot', 'sequence'])
 export const VALID_AMBIENT_CLIP_ORDERS = new Set<AmbientClipOrder>([
   'shuffle',
@@ -394,6 +398,20 @@ function validateClimate(
   }
   if (!isOptionalFiniteNumber(raw.musicVolume)) {
     return `${path}.musicVolume must be a finite number`
+  }
+  if (
+    raw.musicPlaybackMode !== undefined &&
+    (typeof raw.musicPlaybackMode !== 'string' ||
+      !VALID_MUSIC_PLAYBACK_MODES.has(raw.musicPlaybackMode as MusicPlaybackMode))
+  ) {
+    return `${path}.musicPlaybackMode must be "loop" or "once"`
+  }
+  if (
+    raw.musicTrackOrder !== undefined &&
+    (typeof raw.musicTrackOrder !== 'string' ||
+      !VALID_MUSIC_TRACK_ORDERS.has(raw.musicTrackOrder as MusicTrackOrder))
+  ) {
+    return `${path}.musicTrackOrder must be "sequential" or "shuffle"`
   }
 
   if (!Array.isArray(raw.tracks)) return `${path}.tracks must be an array`

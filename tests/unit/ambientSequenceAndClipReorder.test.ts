@@ -703,7 +703,6 @@ describe('clip reorder persistence, preset compatibility, duplication, and expor
         ambientVolume: 100,
         sfxVolume: 100,
         isFadingToSilence: false,
-        isShuffled: true,
         fadeAnimations: [],
         ambientRuntime: {},
       },

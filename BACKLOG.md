@@ -14,14 +14,15 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                                                                         |
-| --- | ---------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                              |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                            |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                              |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                              |
-| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)    |
-| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`dev/soundboard-ducking`, pending remote usability check) |
+| ID  | Feature                                                    | Priority | Status                                                                                        |
+| --- | ---------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                             |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                           |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                             |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                             |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)   |
+| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                     |
+| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`dev/music-play-once`, 008-B accepted; R1 pending check) |
 
 ## Deferred functionality
 
@@ -29,7 +30,6 @@ Deferral does not mean rejection.
 | --- | ----------------------------------------- | -------- | ------------------------------------------------------- |
 | F01 | Live individual ambient layer volume      | Medium   | Deferred in favour of named ambience presets (Task 005) |
 | F02 | Live interval and probability adjustments | Medium   | Deferred in favour of named ambience presets (Task 005) |
-| F08 | Music playlist play-once mode             | Medium   | Elettrico mixer branch, a95054d                         |
 | F09 | Custom Collect Media destination          | Medium   | Elettrico mixer branch                                  |
 | F10 | Campaign search and keyboard shortcut     | Medium   | Elettrico mixer branch, d957bda                         |
 | F11 | Show audio file in Explorer               | Medium   | Elettrico climate controls branch                       |
@@ -92,6 +92,29 @@ and `Random` pick options preserved), then stops cleanly on completion.
 Delayed repeating ordered playback remains handled by `Random` mode with
 `Pick: In order`. Ambient clip rows support drag-and-drop and keyboard
 reordering, persisted across sessions and shared across ambience presets.
+
+### F08 - Music playlist play-once mode
+
+Implemented in Task 008-B (`dev/music-play-once`, adapted from Elettrico's
+`elettrico/feature/general-controls-and-mixer`, commit `a95054d`): climates
+support an optional `musicPlaybackMode` (`'loop' | 'once'`, defaulting to
+`'loop'`), configured via a compact `Playback` selector beside music volume in
+`ClimateDetail`. In `Play once` mode, every enabled playable music track
+(local or YouTube) plays once in sequential or shuffled order with crossfades
+between tracks and a natural ending on the final track without wrapping or
+retrying failed/played tracks. Upon completion, music stops cleanly while
+leaving ambient layers and soundboard playback unaffected, clears progress,
+displays a compact `"Music finished"` indicator with one-click `Replay`
+(without restarting ambience) in desktop UI and accurate status/controls on
+the phone remote, handles music-only climates cleanly, preserves unfinished
+runs across pause/resume/snapshots, and persists `musicPlaybackMode` across
+restarts, climate duplication, `.ambora` config exports, and `.ambora.zip`
+portable backups (keeping playback history runtime-only). Follow-up Task
+008-B-R1 replaced the global Shuffle toggle (desktop and browser remote) with
+persistent per-climate `musicTrackOrder` (`'sequential' | 'shuffle'`, defaulting
+to `'shuffle'`, editable beside `Playback` in `ClimateDetail`) and updated
+individual music track row buttons to toggle Play / Pause / Resume with
+conventional icons and a separate animated playing indicator.
 
 ### F13 - YouTube metering
 

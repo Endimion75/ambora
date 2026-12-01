@@ -177,6 +177,8 @@ function exportClimate(climate: Climate, options: ExportCampaignOptions): Export
   }
   if (climate.remoteLabel) exported.remoteLabel = climate.remoteLabel
   if (climate.musicVolume !== undefined) exported.musicVolume = climate.musicVolume
+  if (climate.musicPlaybackMode === 'once') exported.musicPlaybackMode = 'once'
+  if (climate.musicTrackOrder === 'sequential') exported.musicTrackOrder = 'sequential'
   const layers = climate.ambientLayers ?? []
   if (layers.length > 0) {
     exported.ambientLayers = layers.map((layer) => exportAmbientLayer(layer, options))
@@ -754,6 +756,16 @@ export function deserializeExportedCampaign(
         order: finiteNumberOr(cl.order, climates.length),
         crossfadeDuration: finiteNumberOr(cl.crossfadeDuration, 4),
         ...(cl.musicVolume !== undefined ? { musicVolume: clampVolume(cl.musicVolume, 100) } : {}),
+        ...(cl.musicPlaybackMode === 'once'
+          ? { musicPlaybackMode: 'once' as const }
+          : cl.musicPlaybackMode === 'loop'
+            ? { musicPlaybackMode: 'loop' as const }
+            : {}),
+        ...(cl.musicTrackOrder === 'sequential'
+          ? { musicTrackOrder: 'sequential' as const }
+          : cl.musicTrackOrder === 'shuffle'
+            ? { musicTrackOrder: 'shuffle' as const }
+            : {}),
         tracks,
         ...(ambientLayers.length > 0 ? { ambientLayers } : {}),
         ...(ambientPresets.length > 0 ? { ambientPresets } : {}),

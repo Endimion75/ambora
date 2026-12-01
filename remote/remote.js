@@ -318,7 +318,7 @@
       ambientVolume: 100,
       sfxVolume: 100,
       isFadingToSilence: false,
-      isShuffled: false,
+      isMusicCompleted: false,
       fadeAnimations: [],
       ambientRuntime: {},
     },
@@ -359,7 +359,6 @@
     dom.nowPlayingDot = document.getElementById('now-playing-dot')
     dom.btnSkip = document.getElementById('btn-skip')
     dom.btnPlayPause = document.getElementById('btn-play-pause')
-    dom.btnShuffle = document.getElementById('btn-shuffle')
     dom.btnMute = document.getElementById('btn-mute')
     dom.volumeSlider = document.getElementById('volume-slider')
     dom.disconnectedOverlay = document.getElementById('disconnected-overlay')
@@ -705,16 +704,9 @@
     dom.btnPlayPause.disabled = !hasClimate
     dom.btnPlayPause.setAttribute('aria-label', pb.isPlaying ? 'Pause' : 'Play')
 
-    // Skip button — nothing to skip to in an ambience-only scene
+    // Skip button — nothing to skip to when paused, ambience-only, or music finished
     dom.btnSkip.innerHTML = icon('SkipForward', 20)
-    dom.btnSkip.disabled = !hasClimate || !hasTracks
-
-    // Shuffle
-    if (pb.isShuffled) {
-      dom.btnShuffle.classList.add('active')
-    } else {
-      dom.btnShuffle.classList.remove('active')
-    }
+    dom.btnSkip.disabled = !hasClimate || !hasTracks || !pb.isPlaying || !pb.activeTrackId
 
     // Volume
     dom.btnMute.innerHTML = pb.volume === 0 ? icon('VolumeX', 20) : icon('Volume2', 20)
@@ -729,6 +721,8 @@
     var track = getActiveTrack()
     if (track) {
       dom.trackTitle.textContent = track.title
+    } else if (hasClimate && pb.isMusicCompleted && hasTracks) {
+      dom.trackTitle.textContent = 'Music finished'
     } else if (hasClimate && !hasTracks) {
       dom.trackTitle.textContent = 'Ambience only'
     } else {
@@ -1252,9 +1246,15 @@
       var climateId = card.getAttribute('data-climate-id')
       if (!climateId) return
 
-      // Already playing this climate — no-op. When it is selected but stopped,
-      // activating it again restarts the climate just like a different pad.
-      if (climateId === state.playback.activeClimateId && state.playback.isPlaying) return
+      // Already playing this climate — no-op, unless Play-once music has finished
+      // while ambience continues (tapping replays music without restarting ambience).
+      if (
+        climateId === state.playback.activeClimateId &&
+        state.playback.isPlaying &&
+        !state.playback.isMusicCompleted
+      ) {
+        return
+      }
 
       // Haptic feedback
       if (navigator.vibrate) {
@@ -1305,17 +1305,6 @@
 
     dom.volumeSlider.addEventListener('pointercancel', function () {
       volumeDragging = false
-    })
-
-    // Shuffle toggle
-    dom.btnShuffle.addEventListener('click', function () {
-      state.playback.isShuffled = !state.playback.isShuffled
-      if (state.playback.isShuffled) {
-        dom.btnShuffle.classList.add('active')
-      } else {
-        dom.btnShuffle.classList.remove('active')
-      }
-      send({ type: 'toggle-shuffle' })
     })
 
     dom.toolAmbient.addEventListener('click', function () {
@@ -1449,7 +1438,6 @@
     // Set initial icons
     dom.btnPlayPause.innerHTML = icon('Play', 22)
     dom.btnSkip.innerHTML = icon('SkipForward', 20)
-    dom.btnShuffle.innerHTML = icon('Shuffle', 20)
     dom.btnMute.innerHTML = icon('Volume2', 20)
     dom.wifiOffIcon.innerHTML = icon('WifiOff', 48)
     dom.gridDensityToggle.innerHTML = icon('Settings', 20)

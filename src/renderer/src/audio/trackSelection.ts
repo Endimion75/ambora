@@ -10,14 +10,18 @@ const EMPTY_SET: ReadonlySet<string> = new Set()
 
 /**
  * Indices of tracks eligible to play: those whose id is NOT in `disabled` and
- * NOT in `failed`. If every enabled track has failed, falls back to all enabled
- * indices so playback can still attempt something — while disabled tracks are
- * never selected. Returns `[]` when no tracks are enabled.
+ * NOT in `failed`. When `allowFailedFallback` is true (default, loop mode) and
+ * every enabled track has failed, falls back to all enabled indices so playback
+ * can still attempt something — while `disabled` (hard-excluded) tracks are
+ * never selected. When `allowFailedFallback` is false (Play-once mode), failed
+ * and hard-excluded tracks are never fallen back to. Returns `[]` when no
+ * tracks are eligible.
  */
 export function eligibleIndices(
   ids: readonly string[],
   failed: ReadonlySet<string>,
   disabled: ReadonlySet<string> = EMPTY_SET,
+  allowFailedFallback = true,
 ): number[] {
   const eligible: number[] = []
   const enabled: number[] = []
@@ -26,19 +30,22 @@ export function eligibleIndices(
     enabled.push(i)
     if (!failed.has(ids[i])) eligible.push(i)
   }
-  return eligible.length > 0 ? eligible : enabled
+  if (eligible.length > 0) return eligible
+  return allowFailedFallback ? enabled : []
 }
 
 /**
  * Next index after `current` in play order, skipping disabled and failed tracks
  * and wrapping. Falls back to the next enabled index when every enabled track
- * has failed, and returns `-1` when no tracks are enabled.
+ * has failed only if `allowFailedFallback` is true (loop mode); returns `-1`
+ * when no eligible tracks remain.
  */
 export function nextSequentialIndex(
   current: number,
   ids: readonly string[],
   failed: ReadonlySet<string>,
   disabled: ReadonlySet<string> = EMPTY_SET,
+  allowFailedFallback = true,
 ): number {
   const n = ids.length
   if (n === 0) return -1
@@ -46,6 +53,7 @@ export function nextSequentialIndex(
     const idx = (((current + step) % n) + n) % n
     if (!disabled.has(ids[idx]) && !failed.has(ids[idx])) return idx
   }
+  if (!allowFailedFallback) return -1
   for (let step = 1; step <= n; step++) {
     const idx = (((current + step) % n) + n) % n
     if (!disabled.has(ids[idx])) return idx
@@ -112,19 +120,24 @@ export class ShuffleBag {
     currentIndex: number,
     fingerprint: string,
     disabled: ReadonlySet<string> = EMPTY_SET,
+    allowFailedFallback = true,
   ): number {
     if (ids.length === 0) return -1
     if (this.fingerprint !== fingerprint) {
       this.queue = []
       this.fingerprint = fingerprint
     }
-    if (disabled.size > 0 && this.queue.length > 0) {
+    if ((disabled.size > 0 || (!allowFailedFallback && failed.size > 0)) && this.queue.length > 0) {
       this.queue = this.queue.filter(
-        (idx) => idx >= 0 && idx < ids.length && !disabled.has(ids[idx]),
+        (idx) =>
+          idx >= 0 &&
+          idx < ids.length &&
+          !disabled.has(ids[idx]) &&
+          (allowFailedFallback || !failed.has(ids[idx])),
       )
     }
     if (this.queue.length === 0) {
-      const eligible = eligibleIndices(ids, failed, disabled)
+      const eligible = eligibleIndices(ids, failed, disabled, allowFailedFallback)
       if (eligible.length === 0) return -1
       this.queue = this.shuffle(eligible)
       const last = this.queue.length - 1

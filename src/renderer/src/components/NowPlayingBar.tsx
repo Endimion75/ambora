@@ -1,5 +1,14 @@
 import { useRef } from 'react'
-import { Loader2, Pause, Play, Shuffle, SkipForward, Volume1, Volume2, VolumeX } from 'lucide-react'
+import {
+  Loader2,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipForward,
+  Volume1,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { WheelSlider } from '@/components/WheelSlider'
 import { useAudioStore } from '@/store/audioStore'
@@ -17,9 +26,9 @@ export function NowPlayingBar(): React.JSX.Element {
     isPlaying,
     activeClimateId,
     activeTrackId,
-    isShuffled,
+    isFadingToSilence,
     isTrackLoading,
-    toggleShuffle,
+    isMusicCompleted,
   } = useAudioStore()
   const previousVolumeRef = useRef<number>(DEFAULTS.volume)
   const { campaigns } = useCampaignStore()
@@ -106,6 +115,25 @@ export function NowPlayingBar(): React.JSX.Element {
                   {trackTitle}
                 </span>
               </>
+            ) : isMusicCompleted && hasTracks ? (
+              <>
+                <span className="text-[13px] text-text-tertiary">&middot;</span>
+                <span className="shrink-0 text-[13px] text-text-tertiary">Music finished</span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 shrink-0 gap-1 px-2 text-[11px] text-text-secondary hover:text-text-primary"
+                  disabled={isFadingToSilence || isTrackLoading}
+                  onClick={() => void audioEngine.replayMusic()}
+                  aria-label="Replay music"
+                  title={
+                    isPlaying ? 'Replay music without restarting ambience' : 'Replay music playlist'
+                  }
+                >
+                  <RotateCcw className="size-3" />
+                  Replay
+                </Button>
+              </>
             ) : (
               !hasTracks && (
                 <>
@@ -144,15 +172,10 @@ export function NowPlayingBar(): React.JSX.Element {
         <Button
           variant="ghost"
           size="icon-sm"
-          disabled={isIdle || !isPlaying || !hasTracks || isTrackLoading}
+          disabled={isIdle || !isPlaying || !activeTrackId || !hasTracks || isTrackLoading}
           onClick={handleSkip}
         >
           <SkipForward className="size-[18px]" />
-        </Button>
-        <Button variant="ghost" size="icon-sm" onClick={toggleShuffle}>
-          <Shuffle
-            className={`size-[18px] ${isShuffled ? 'text-accent' : 'text-text-secondary'}`}
-          />
         </Button>
         <div className="flex items-center gap-2">
           <Button

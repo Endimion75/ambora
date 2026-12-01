@@ -35,6 +35,7 @@ import type { Campaign, Climate, Track } from '@/lib/types'
 import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import { isInternalReorderDrag } from '@/lib/reorderItems'
+import { resolveTrackClickAction } from '@/lib/trackPlaybackState'
 import { normalizeRemoteLabel, remoteLabelFallback } from '../../../shared/remoteLabel'
 import { isTrackEnabled } from '../../../shared/track'
 
@@ -154,16 +155,36 @@ export function ClimateDetail({
 
   async function handlePlayTrack(trackId: string): Promise<void> {
     const track = climate.tracks.find((item) => item.id === trackId)
-    if (!track || !isTrackEnabled(track)) return
+    if (!track) return
 
-    const { activeClimateId, isPlaying, isFadingToSilence } = useAudioStore.getState()
-    // Crossfade/start within the climate when it is already actively playing
-    // (including ambience-only or all-music-disabled states) without restarting
-    // running ambient layers.
-    if (activeClimateId === climate.id && isPlaying && !isFadingToSilence) {
-      await audioEngine.skipToTrack(trackId)
-    } else {
-      await audioEngine.activateClimate(climate, trackId)
+    const { activeClimateId, activeTrackId, isPlaying, isFadingToSilence, isTrackLoading } =
+      useAudioStore.getState()
+    const action = resolveTrackClickAction({
+      climateId: climate.id,
+      trackId,
+      trackEnabled: isTrackEnabled(track),
+      activeClimateId,
+      activeTrackId,
+      isPlaying,
+      isFadingToSilence,
+      isTrackLoading,
+    })
+
+    switch (action) {
+      case 'noop':
+        return
+      case 'pause':
+        audioEngine.fadeToSilence()
+        return
+      case 'resume':
+        audioEngine.resume()
+        return
+      case 'switch':
+        await audioEngine.skipToTrack(trackId)
+        return
+      case 'activate':
+        await audioEngine.activateClimate(climate, trackId)
+        return
     }
   }
 
@@ -367,7 +388,7 @@ export function ClimateDetail({
 
           <TabsContent value="music" className="mt-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex min-w-0 flex-1 items-center gap-4">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-4">
                 <p className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
                   Tracks (
                   {enabledTrackCount < climate.tracks.length
@@ -392,6 +413,39 @@ export function ClimateDetail({
                     {climate.musicVolume ?? DEFAULTS.musicVolume}%
                   </span>
                 </div>
+                <label className="flex shrink-0 items-center gap-2 text-[11px] text-text-secondary">
+                  Playback
+                  <select
+                    value={climate.musicPlaybackMode ?? DEFAULTS.musicPlaybackMode}
+                    className="h-8 rounded-sm border border-border bg-surface-2 px-2 text-[11px] text-text-secondary"
+                    aria-label={`${climate.name} music playback mode`}
+                    onChange={(event) =>
+                      updateClimate(campaignId, climate.id, {
+                        musicPlaybackMode: event.target.value === 'once' ? 'once' : 'loop',
+                      })
+                    }
+                  >
+                    <option value="loop">Loop playlist</option>
+                    <option value="once">Play once</option>
+                  </select>
+                </label>
+                <label className="flex shrink-0 items-center gap-2 text-[11px] text-text-secondary">
+                  Track order
+                  <select
+                    value={climate.musicTrackOrder ?? DEFAULTS.musicTrackOrder}
+                    className="h-8 rounded-sm border border-border bg-surface-2 px-2 text-[11px] text-text-secondary"
+                    aria-label={`${climate.name} music track order`}
+                    onChange={(event) =>
+                      updateClimate(campaignId, climate.id, {
+                        musicTrackOrder:
+                          event.target.value === 'sequential' ? 'sequential' : 'shuffle',
+                      })
+                    }
+                  >
+                    <option value="sequential">In order</option>
+                    <option value="shuffle">Shuffle</option>
+                  </select>
+                </label>
               </div>
               <Button variant="ghost" size="xs" onClick={() => setAddTrackOpen(true)}>
                 <Plus className="size-3" />

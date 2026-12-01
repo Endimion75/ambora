@@ -65,7 +65,17 @@ interface CampaignStore {
     campaignId: string,
     climateId: string,
     updates: Partial<
-      Pick<Climate, 'name' | 'remoteLabel' | 'color' | 'icon' | 'crossfadeDuration' | 'musicVolume'>
+      Pick<
+        Climate,
+        | 'name'
+        | 'remoteLabel'
+        | 'color'
+        | 'icon'
+        | 'crossfadeDuration'
+        | 'musicVolume'
+        | 'musicPlaybackMode'
+        | 'musicTrackOrder'
+      >
     >,
   ) => void
   deleteClimate: (campaignId: string, climateId: string) => void
@@ -303,6 +313,20 @@ function normalizeCampaign(campaign: Campaign): Campaign {
       : {}),
     climates: campaign.climates.map((climate) => ({
       ...climate,
+      ...(climate.musicPlaybackMode !== undefined
+        ? {
+            musicPlaybackMode:
+              climate.musicPlaybackMode === 'once' ? ('once' as const) : ('loop' as const),
+          }
+        : {}),
+      ...(climate.musicTrackOrder !== undefined
+        ? {
+            musicTrackOrder:
+              climate.musicTrackOrder === 'sequential'
+                ? ('sequential' as const)
+                : ('shuffle' as const),
+          }
+        : {}),
       ...(climate.ambientLayers
         ? {
             ambientLayers: climate.ambientLayers.map((layer) =>
@@ -611,10 +635,26 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
   },
 
   updateClimate: (campaignId, climateId, updates) => {
-    const normalizedUpdates =
-      updates.musicVolume !== undefined
-        ? { ...updates, musicVolume: Math.max(0, Math.min(100, updates.musicVolume)) }
-        : updates
+    const normalizedUpdates = {
+      ...updates,
+      ...(updates.musicVolume !== undefined
+        ? { musicVolume: Math.max(0, Math.min(100, updates.musicVolume)) }
+        : {}),
+      ...(updates.musicPlaybackMode !== undefined
+        ? {
+            musicPlaybackMode:
+              updates.musicPlaybackMode === 'once' ? ('once' as const) : ('loop' as const),
+          }
+        : {}),
+      ...(updates.musicTrackOrder !== undefined
+        ? {
+            musicTrackOrder:
+              updates.musicTrackOrder === 'sequential'
+                ? ('sequential' as const)
+                : ('shuffle' as const),
+          }
+        : {}),
+    }
     const campaigns = get().campaigns.map((c) =>
       c.id === campaignId
         ? {

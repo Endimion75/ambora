@@ -18,6 +18,7 @@ interface TrackListItemProps {
   onToggleEnabled: (trackId: string, enabled: boolean) => void
   climateColor?: string
   playbackState?: TrackPlaybackState
+  disablePlaybackAction?: boolean
   onPlay?: (trackId: string) => void
   isDragging: boolean
   dropPosition: DropPosition | null
@@ -36,6 +37,7 @@ export function TrackListItem({
   onToggleEnabled,
   climateColor,
   playbackState = 'idle',
+  disablePlaybackAction = false,
   onPlay,
   isDragging,
   dropPosition,
@@ -73,18 +75,18 @@ export function TrackListItem({
   const playButtonLabel = !enabled
     ? `${track.title} is disabled`
     : effectivePlaybackState === 'playing'
-      ? `Playing ${track.title}`
+      ? `Pause ${track.title}`
       : effectivePlaybackState === 'paused'
-        ? `Paused: ${track.title}`
+        ? `Resume ${track.title}`
         : `Play ${track.title}`
 
   const playButtonTitle = !enabled
     ? 'Enable track to play'
     : effectivePlaybackState === 'playing'
-      ? 'Playing now'
+      ? 'Pause'
       : effectivePlaybackState === 'paused'
-        ? 'Paused'
-        : undefined
+        ? 'Resume'
+        : 'Play'
 
   return (
     <div
@@ -159,35 +161,21 @@ export function TrackListItem({
         <Button
           variant="ghost"
           size="icon-xs"
-          disabled={!enabled}
-          className={cn('shrink-0', !enabled && 'cursor-not-allowed text-text-tertiary opacity-35')}
-          style={enabled ? { color: accentColor } : undefined}
+          disabled={!enabled || disablePlaybackAction}
+          className={cn(
+            'shrink-0',
+            (!enabled || disablePlaybackAction) &&
+              'cursor-not-allowed text-text-tertiary opacity-35',
+          )}
+          style={enabled && !disablePlaybackAction ? { color: accentColor } : undefined}
           onClick={() => {
-            if (enabled) onPlay(track.id)
+            if (enabled && !disablePlaybackAction) onPlay(track.id)
           }}
           aria-label={playButtonLabel}
           title={playButtonTitle}
         >
           {effectivePlaybackState === 'playing' ? (
-            <span
-              className="flex h-3.5 w-3.5 items-end justify-center gap-[2px]"
-              aria-hidden="true"
-            >
-              {EQUALIZER_BAR_DELAYS.map((delay, index) => (
-                <span
-                  key={delay}
-                  className="h-3.5 w-[2px] rounded-full"
-                  style={{
-                    backgroundColor: accentColor,
-                    transformOrigin: 'bottom',
-                    animation: `ambient-pulse 1.1s ease-in-out ${delay} infinite`,
-                    maxHeight: index === 1 ? '14px' : '11px',
-                  }}
-                />
-              ))}
-            </span>
-          ) : effectivePlaybackState === 'paused' ? (
-            <Pause className="size-3.5 opacity-80" />
+            <Pause className="size-3.5" />
           ) : (
             <Play className="size-3.5" />
           )}
@@ -217,6 +205,25 @@ export function TrackListItem({
       >
         {track.title}
       </span>
+      {effectivePlaybackState === 'playing' && (
+        <span
+          className="flex h-3.5 w-3.5 shrink-0 items-end justify-center gap-[2px]"
+          aria-hidden="true"
+        >
+          {EQUALIZER_BAR_DELAYS.map((delay, index) => (
+            <span
+              key={delay}
+              className="h-3.5 w-[2px] rounded-full"
+              style={{
+                backgroundColor: accentColor,
+                transformOrigin: 'bottom',
+                animation: `ambient-pulse 1.1s ease-in-out ${delay} infinite`,
+                maxHeight: index === 1 ? '14px' : '11px',
+              }}
+            />
+          ))}
+        </span>
+      )}
       {diagnostic && (
         <TooltipProvider>
           <Tooltip>

@@ -30,9 +30,10 @@ interface AudioStore {
   previousActiveClimateId: string | null
   previousActiveTrackId: string | null
   isFadingToSilence: boolean
-  isShuffled: boolean
   /** True while a user-initiated climate/track load is in flight. */
   isTrackLoading: boolean
+  /** Ephemeral indicator: true after a Play-once climate finishes all eligible tracks. */
+  isMusicCompleted: boolean
   fadeAnimations: FadeAnimation[]
   /**
    * Per-layer state for the active climate, keyed by layer id. Ephemeral by
@@ -55,7 +56,7 @@ interface AudioStore {
   setActiveTrackId: (id: string | null) => void
   setIsFadingToSilence: (isFading: boolean) => void
   setIsTrackLoading: (loading: boolean) => void
-  toggleShuffle: () => void
+  setIsMusicCompleted: (completed: boolean) => void
   startFadeAnimation: (animation: FadeAnimation) => void
   clearAllFadeAnimations: () => void
   setAmbientRuntime: (runtime: Record<string, AmbientLayerRuntime>) => void
@@ -112,8 +113,8 @@ export const useAudioStore = create<AudioStore>((set) => ({
   previousActiveClimateId: null,
   previousActiveTrackId: null,
   isFadingToSilence: false,
-  isShuffled: true,
   isTrackLoading: false,
+  isMusicCompleted: false,
   fadeAnimations: [],
   ambientRuntime: {},
   auditioningLayerId: null,
@@ -150,7 +151,8 @@ export const useAudioStore = create<AudioStore>((set) => ({
   setActiveTrackId: (id) => set({ activeTrackId: id }),
   setIsFadingToSilence: (isFading) => set({ isFadingToSilence: isFading }),
   setIsTrackLoading: (isTrackLoading) => set({ isTrackLoading }),
-  toggleShuffle: () => set((state) => ({ isShuffled: !state.isShuffled })),
+  setIsMusicCompleted: (isMusicCompleted) =>
+    set((state) => (state.isMusicCompleted === isMusicCompleted ? state : { isMusicCompleted })),
   startFadeAnimation: (animation) =>
     set((state) => ({
       fadeAnimations: [

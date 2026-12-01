@@ -281,7 +281,6 @@ function makeFullState(soundboard: RemoteFullState['campaigns'][number]['soundbo
         ambientVolume: 100,
         sfxVolume: 100,
         isFadingToSilence: false,
-        isShuffled: false,
         fadeAnimations: [],
         ambientRuntime: {},
       },

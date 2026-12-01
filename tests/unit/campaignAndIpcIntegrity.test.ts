@@ -133,7 +133,6 @@ function makeValidRemoteFullState(): RemoteFullState {
       ambientVolume: 100,
       sfxVolume: 100,
       isFadingToSilence: false,
-      isShuffled: true,
       fadeAnimations: [{ climateId: 'clim-1', direction: 'in', durationMs: 4000, startedAt: 1000 }],
       ambientRuntime: {
         'lay-1': { enabled: true, volume: 60, sounding: true, triggeredAt: 1000 },

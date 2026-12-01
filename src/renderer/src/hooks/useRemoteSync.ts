@@ -25,7 +25,7 @@ function getPlaybackState(): PlaybackState {
     ambientVolume: audio.ambientVolume,
     sfxVolume: audio.sfxVolume,
     isFadingToSilence: audio.isFadingToSilence,
-    isShuffled: audio.isShuffled,
+    ...(audio.isMusicCompleted ? { isMusicCompleted: true } : {}),
     fadeAnimations: audio.fadeAnimations,
     ambientRuntime: audio.ambientRuntime,
   }
@@ -99,7 +99,7 @@ export function useRemoteSync(): void {
         state.ambientVolume !== prev.ambientVolume ||
         state.sfxVolume !== prev.sfxVolume ||
         state.isFadingToSilence !== prev.isFadingToSilence ||
-        state.isShuffled !== prev.isShuffled ||
+        state.isMusicCompleted !== prev.isMusicCompleted ||
         state.fadeAnimations !== prev.fadeAnimations ||
         state.ambientRuntime !== prev.ambientRuntime
 
@@ -201,10 +201,6 @@ export function useRemoteSync(): void {
           if (command.payload.bus === 'music') audioStore.setMusicVolume(volume)
           else if (command.payload.bus === 'ambient') audioStore.setAmbientVolume(volume)
           else if (command.payload.bus === 'sfx') audioStore.setSfxVolume(volume)
-          break
-        }
-        case 'toggle-shuffle': {
-          audioStore.toggleShuffle()
           break
         }
         case 'set-layer-enabled': {

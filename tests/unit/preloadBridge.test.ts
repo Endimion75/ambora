@@ -229,7 +229,6 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
           isPlaying: false,
           volume: 80,
           isFadingToSilence: false,
-          isShuffled: false,
           fadeAnimations: [],
           ambientRuntime: {},
         },

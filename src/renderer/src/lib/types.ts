@@ -2,6 +2,8 @@ export type {
   Campaign,
   SoundboardSound,
   SoundboardPlaybackMode,
+  MusicPlaybackMode,
+  MusicTrackOrder,
   Climate,
   Track,
   AmbientLayer,

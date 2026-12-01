@@ -49,6 +49,8 @@ export const DEFAULTS = {
   crossfadeDuration: 4,
   volume: 80,
   musicVolume: 100,
+  musicPlaybackMode: 'loop',
+  musicTrackOrder: 'shuffle',
   minCrossfade: 1,
   maxCrossfade: 10,
 } as const

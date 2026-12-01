@@ -6,7 +6,6 @@ const REMOTE_COMMAND_TYPES = new Set<RemoteCommand['type']>([
   'skip-track',
   'set-volume',
   'set-mixer-volume',
-  'toggle-shuffle',
   'set-layer-enabled',
   'set-layer-volume',
   'trigger-layer',
@@ -37,7 +36,6 @@ export function parseRemoteCommand(raw: unknown): RemoteCommand | null {
   switch (raw.type) {
     case 'play-pause':
     case 'skip-track':
-    case 'toggle-shuffle':
       return { type: raw.type }
 
     case 'activate-climate': {

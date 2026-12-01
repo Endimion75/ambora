@@ -1,4 +1,10 @@
-import type { AmbientClipOrder, AmbientMode, CampaignMediaType } from './types'
+import type {
+  AmbientClipOrder,
+  AmbientMode,
+  CampaignMediaType,
+  MusicPlaybackMode,
+  MusicTrackOrder,
+} from './types'
 
 /** v5 preserves the optional author-defined climate code used by the phone remote. */
 export const AMBORA_FILE_VERSION = 5
@@ -92,6 +98,8 @@ export interface ExportedClimate {
   order: number
   crossfadeDuration: number
   musicVolume?: number
+  musicPlaybackMode?: MusicPlaybackMode
+  musicTrackOrder?: MusicTrackOrder
   tracks: ExportedTrack[]
   ambientLayers?: ExportedAmbientLayer[]
   ambientPresets?: ExportedAmbientPreset[]

@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/soundboard-ducking` (branched after Task 007 / 007-R1)
+- **Active Branch**: `dev/music-play-once` (branched from `b34ec94` after Task 008-A / 008-A-R1 manual acceptance)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -771,6 +771,65 @@ Remaining limitations:
   - `npm run typecheck`: **Pass (0 errors)**.
   - ESLint on touched TS files: **0 errors**, **0 warnings** on `soundboardPad.ts`, `Soundboard.tsx`, and `remoteSoundboardVisibility.test.ts`; **0 non-CRLF warnings** on `SoundKey.tsx`.
   - `npm run build`: **Pass** (`out/main/index.js` `279.03 kB`, `out/preload/index.js` `5.31 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+
+### Task 008-A & 008-A-R1 — Runtime Acceptance (2026-12-01)
+
+- Manual acceptance passed at checkpoint `b34ec94` (476 automated tests across 50 files, typecheck, and remote JavaScript syntax verification passed).
+
+### Task 008-B — Music Play-Once Mode (F08) (2026-12-01)
+
+- **Scope & attribution (`dev/music-play-once`, from `b34ec94`)**:
+  - Implemented backlog item `F08` (per-climate Music Play-once mode), selectively adapted from community contribution `elettrico/feature/general-controls-and-mixer` by **Elettrico** (`elettrico@gmail.com`, commit `a95054d`) onto the current architecture without merging the contributor branch.
+  - Preserved all Task 001–008-A safeguards, zero new npm dependencies, zero IPC/preload expansion (`out/preload/index.js` unchanged at `5.31 kB`), and v5 `.ambora` backward compatibility.
+- **Key architectural adaptations from `a95054d`**:
+  - **Shared data model, validation, and v5 serialization (`src/shared/types.ts`, `src/shared/exportTypes.ts`, `src/shared/campaignValidation.ts`, `src/shared/campaignSerialization.ts`, `src/main/campaignImportExport.ts`, `src/renderer/src/lib/types.ts`, `src/renderer/src/lib/constants.ts`, `src/renderer/src/store/campaignStore.ts`)**:
+    - Added optional `musicPlaybackMode?: 'loop' | 'once'` (`MusicPlaybackMode`) to `Climate` and `ExportedClimate`, defaulting to `'loop'`.
+    - Retained `AMBORA_FILE_VERSION = 5` (omitting `musicPlaybackMode` on export when `'loop'`, emitting `'once'` when selected), preserving the setting across restarts, climate duplication, configuration-only `.ambora` export/import (with or without preserved local paths), and portable `.ambora.zip` backup/restoration while keeping played-track history strictly ephemeral runtime state.
+    - Updated persistence (`validateCampaignsForPersistence`) and export/archive (`validateExportedCampaignStructure`) validators to reject invalid `musicPlaybackMode` values.
+  - **No-fallback Play-once selection & full playback lifecycle (`src/renderer/src/audio/trackSelection.ts`, `src/renderer/src/audio/AudioEngine.ts`, `src/renderer/src/store/audioStore.ts`)**:
+    - Extended `eligibleIndices()`, `nextSequentialIndex()`, and `ShuffleBag.next()` with `allowFailedFallback = true` (false in Play-once mode) and mid-cycle queue filtering so Play-once mode never falls back to already-played, disabled, or failed tracks while preserving existing Loop-mode fallback behaviour.
+    - Tracked Play-once history by stable `Track.id` (`playedOnceTrackIds`) and extended unfinished `ClimatePlaybackSnapshot` entries with optional `playedOnceTrackIds` (preserving runs across pause/resume, track reorders, and unfinished climate switches; clearing snapshots on completion and resetting history on `resetClimatePositions()`).
+    - Preserved overlapping crossfades between non-final tracks while guarding `checkNearEnd()` so the final track finishes naturally without early cut-off or wrapping.
+    - Added `finishOncePlayback()` to stop music channels cleanly (local + YouTube, stopping `YouTubeAGC` and clearing progress/`activeTrackId` while setting ephemeral `isMusicCompleted: true`) without disturbing running ambient layers or soundboard playback; music-only climates transition cleanly to idle with `isPlaying: false` while retaining `activeClimateId` so completion and replay stay visible.
+    - Added `replayMusic()` to start a fresh Play-once run on the active climate without restarting running ambient layers (and restarting music-only climates cleanly), updated `nextTrack()` to skip to the next eligible unplayed track or finish if none remain, updated `skipToTrack()` / explicit `activateClimate(climate, startTrackId)` to start a fresh run from the chosen track, and guarded `syncClimate()` so track/mode edits during playback behave predictably and editing a completed climate never unexpectedly restarts music.
+  - **Desktop UI & phone remote status/controls (`src/renderer/src/components/ClimateDetail.tsx`, `src/renderer/src/components/NowPlayingBar.tsx`, `src/renderer/src/components/ActiveSounds.tsx`, `src/renderer/src/hooks/useRemoteSync.ts`, `src/shared/remoteStateValidation.ts`, `remote/remote.js`)**:
+    - Added a compact `Playback` selector (`Loop playlist` / `Play once`) beside the music `Volume` slider in `ClimateDetail`.
+    - Surfaced a compact `"Music finished"` indicator and one-click `Replay` action (preserving ambience) in `NowPlayingBar` and `ActiveSounds`, and disabled `NowPlayingBar` Skip when no music track is active.
+    - Added optional `isMusicCompleted?: boolean` to `PlaybackState` (validated in `remoteStateValidation.ts`), updated `remote/remote.js` to display `"Music finished"`, disable Skip when paused or no track is active, and allow tapping the active climate pad after completion to replay music without restarting ambient layers.
+- **Automated verification (Task 008-B)**:
+  - Added `tests/unit/musicPlayOnce.test.ts` (15 tests covering no-fallback track selection, sequential & shuffled once-mode completion across local and YouTube tracks, single-track ambient+music and music-only climates, disabled & failed tracks, natural final-track completion, pause/resume, unfinished climate switching, `replayMusic()` with uninterrupted ambience, manual Next, explicit track selection, live track reorders/adds/removals/toggles without auto-restarting completed climates, `resetClimatePositions()`, loop-mode compatibility & live mode switching, persistence/duplication/validation/`.ambora`/`.ambora.zip` round trips, and remote status/controls).
+  - `npm run test`: **51 files, 491 passed** (+15 new tests over `b34ec94`'s 476).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - `node --check remote/remote.js`: **Pass (0 syntax errors)**.
+  - ESLint on all 17 touched/new TS/TSX files: **0 errors, 0 warnings**.
+  - `npm run build`: **Pass** (`out/main/index.js` `279.99 kB`, `out/preload/index.js` `5.31 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
+  - Verify audible local + YouTube Play-once progression, crossfades between tracks, natural final-track ending, uninterrupted ambient layers/presets/sequences & soundboard ducking, `"Music finished"` + `Replay` without restarting ambience, music-only climate completion & replay, live track edits, Reset saved positions, restart persistence, `.ambora`/`.ambora.zip` round trips, and desktop browser remote status/controls in the isolated `ambora-dev` profile.
+
+### Task 008-B — Runtime Acceptance (2026-12-01)
+
+- Owner completed all eight manual acceptance checks on `dev/music-play-once` with no functional regressions.
+- Identified two usability improvements to apply before committing (addressed in Task 008-B-R1): per-climate music track order (replacing global Shuffle) and active-track Play/Pause/Resume toggling in `TrackListItem`.
+
+### Task 008-B-R1 — Music Playback Usability (2026-12-01)
+
+- **1. Per-climate music track order (`musicTrackOrder?: 'sequential' | 'shuffle'`, default `'shuffle'`)**:
+  - Added optional `musicTrackOrder?: MusicTrackOrder` to `Climate` and `ExportedClimate` (`src/shared/types.ts`, `src/shared/exportTypes.ts`, `src/renderer/src/lib/types.ts`, `src/renderer/src/lib/constants.ts`), validated in `src/shared/campaignValidation.ts` and `src/main/campaignImportExport.ts`, serialized in v5 `.ambora` exports (omitting default `'shuffle'`, emitting `'sequential'`) and `.ambora.zip` archives (`src/shared/campaignSerialization.ts`), and normalized/preserved across restarts and climate duplication in `src/renderer/src/store/campaignStore.ts`.
+  - Replaced global `isShuffled` / `toggleShuffle` in `src/renderer/src/store/audioStore.ts` and `src/renderer/src/audio/AudioEngine.ts` with per-climate `isShuffleOrder()` so each climate authoritatively applies its own track order across all four combinations of `Loop playlist` / `Play once` × `In order` / `Shuffle`. Changing track order mid-playback resets only `shuffleBag` without interrupting the active track, ambient layers, or unfinished `playedOnceTrackIds` history.
+  - Added a compact `Track order` selector (`In order` / `Shuffle`) beside `Playback` in `src/renderer/src/components/ClimateDetail.tsx` and removed the global Shuffle button from `src/renderer/src/components/NowPlayingBar.tsx` and the browser remote (`remote/index.html`, `remote/remote.css`, `remote/remote.js`).
+  - Removed obsolete `isShuffled` from `PlaybackState` (`src/shared/types.ts`, `src/shared/remoteStateValidation.ts`, `src/renderer/src/hooks/useRemoteSync.ts`) and removed obsolete `'toggle-shuffle'` from `RemoteCommand` (`src/shared/remoteCommand.ts`).
+- **2. Music track row Play/Pause/Resume toggle**:
+  - Added `resolveTrackClickAction()` in `src/renderer/src/lib/trackPlaybackState.ts` and wired `ClimateDetail.tsx` (`handlePlayTrack`) so clicking an inactive enabled track starts it, clicking the actively playing track pauses via `audioEngine.fadeToSilence()` (also completing any in-flight crossfade cleanly in `AudioEngine.fadeToSilence()`), clicking a paused active track resumes from its current position via `audioEngine.resume()` without restarting or resetting `Play once` history, selecting a different enabled track switches tracks, and disabled/transitioning clicks are guarded no-ops.
+  - Updated `src/renderer/src/components/TrackList.tsx` and `src/renderer/src/components/TrackListItem.tsx` to use conventional Play/Pause action icons (`Play` for idle/paused, `Pause` for playing), action-oriented accessibility labels and tooltips (`Play`, `Pause`, `Resume`), disabled button state during active transitions, and retained active-row highlighting plus a separate animated equalizer indicator beside the playing track title.
+- **Automated verification (Task 008-B-R1)**:
+  - Expanded `tests/unit/musicPlayOnce.test.ts` (+4 tests: independent per-climate track orders + omitted shuffle default, live track-order changes preserving active playback and Play-once history, active-track pause/resume without restarting or resetting Play-once history, and `resolveTrackClickAction()` state matrix) and updated remote/store fixtures (`tests/unit/remoteCommand.test.ts` explicitly rejects obsolete `'toggle-shuffle'`).
+  - `npm run test`: **51 files, 495 passed** (+4 new tests over Task 008-B's 491; +19 over `b34ec94`'s 476).
+  - `npm run typecheck`: **Pass (0 errors)**.
+  - `node --check remote/remote.js`: **Pass (0 syntax errors)**.
+  - ESLint on all 28 touched/new TS/TSX files: **0 errors, 0 warnings**.
+  - `npm run build`: **Pass** (`out/main/index.js` `280.63 kB`, `out/preload/index.js` `5.31 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
+  - Verify per-climate `Track order` (`In order` / `Shuffle`) across climate switches, live order changes during Play once, active-track row Play/Pause/Resume toggling + separate animated equalizer indicator, absence of global Shuffle on desktop and remote, and persistence/export/import round trips in `ambora-dev`.
 
 ## Development Lesson 001 - Validate Before Implementing
 

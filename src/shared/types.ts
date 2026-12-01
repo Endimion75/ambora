@@ -39,6 +39,9 @@ export interface SoundboardSound {
 
 export type SoundboardPlaybackMode = 'ignore' | 'stop' | 'restart' | 'multiple' | 'loop'
 
+export type MusicPlaybackMode = 'loop' | 'once'
+export type MusicTrackOrder = 'sequential' | 'shuffle'
+
 export interface Climate {
   id: string
   name: string
@@ -51,6 +54,10 @@ export interface Climate {
   crossfadeDuration: number
   /** Per-climate music level (0-100), persistent default relative to global master and music bus. */
   musicVolume?: number
+  /** Loop the playlist (default) or stop its music after every enabled playable track has played once. */
+  musicPlaybackMode?: MusicPlaybackMode
+  /** Track selection order for this climate's music playlist. Omitted defaults to `'shuffle'`. */
+  musicTrackOrder?: MusicTrackOrder
   /**
    * Optional so campaigns saved before ambient layers existed load unchanged —
    * treat `undefined` as an empty list everywhere.
@@ -319,7 +326,6 @@ export type RemoteCommand =
   | { type: 'skip-track' }
   | { type: 'set-volume'; payload: { volume: number } }
   | { type: 'set-mixer-volume'; payload: { bus: MixerBus; volume: number } }
-  | { type: 'toggle-shuffle' }
   | { type: 'set-layer-enabled'; payload: { layerId: string; enabled: boolean } }
   | { type: 'set-layer-volume'; payload: { layerId: string; volume: number } }
   | { type: 'trigger-layer'; payload: { layerId: string } }
@@ -406,7 +412,8 @@ export interface PlaybackState {
   ambientVolume: number
   sfxVolume: number
   isFadingToSilence: boolean
-  isShuffled: boolean
+  /** True when the active climate's Play-once music playlist has completed. */
+  isMusicCompleted?: boolean
   fadeAnimations: RemoteFadeAnimation[]
   /** Runtime layer state for the active climate, keyed by layer id. */
   ambientRuntime: Record<string, AmbientLayerRuntime>

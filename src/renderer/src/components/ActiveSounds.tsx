@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Music2, Play, Square, Waves, Zap } from 'lucide-react'
+import { ArrowRight, Music2, Play, RotateCcw, Square, Waves, Zap } from 'lucide-react'
 import { AmbientEngine } from '@/audio/AmbientEngine'
 import { AudioEngine } from '@/audio/AudioEngine'
 import { SoundboardEngine, type SoundboardActivity } from '@/audio/SoundboardEngine'
@@ -9,6 +9,7 @@ import { useAmbientPresetStore } from '@/store/ambientPresetStore'
 import { useAudioStore } from '@/store/audioStore'
 import { useCampaignStore } from '@/store/campaignStore'
 import { resolveAmbientLayersWithPreset } from '../../../shared/ambientPresets'
+import { isTrackEnabled } from '../../../shared/track'
 import { SidebarSection } from './SidebarSection'
 
 interface Progress {
@@ -106,6 +107,7 @@ export function ActiveSounds({
     previousActiveClimateId,
     previousActiveTrackId,
     isTrackLoading,
+    isMusicCompleted,
     ambientRuntime,
     fadeAnimations,
     isMusicDucking,
@@ -160,6 +162,7 @@ export function ActiveSounds({
     let climateName: string | undefined
     let climateColor: string | undefined
     let trackName: string | undefined
+    let hasEnabledTracks = false
     let ambientLayers: AmbientLayer[] = []
     let fadingClimateName: string | undefined
     let fadingClimateColor: string | undefined
@@ -173,6 +176,7 @@ export function ActiveSounds({
           climateName = climate.name
           climateColor = climate.color
           trackName = climate.tracks.find((track) => track.id === activeTrackId)?.title
+          hasEnabledTracks = climate.tracks.some(isTrackEnabled)
           ambientLayers = [
             ...resolveAmbientLayersWithPreset(
               climate,
@@ -201,6 +205,7 @@ export function ActiveSounds({
       climateName,
       climateColor,
       trackName,
+      hasEnabledTracks,
       ambientLayers,
       fadingClimateName,
       fadingClimateColor,
@@ -239,8 +244,10 @@ export function ActiveSounds({
     onCountChange?.(count)
   }, [count, onCountChange])
 
+  const showCompletedMusic = Boolean(isPlaying && isMusicCompleted && lookup.hasEnabledTracks)
   const hasContent =
     Boolean(isPlaying && lookup.trackName) ||
+    showCompletedMusic ||
     Boolean(isPlaying && lookup.ambientLayers.length > 0) ||
     Boolean(lookup.fadingTrackName) ||
     lookup.fadingAmbientLayers.length > 0 ||
@@ -288,7 +295,7 @@ export function ActiveSounds({
               />
             </div>
           )}
-          {isPlaying && lookup.trackName && (
+          {isPlaying && (lookup.trackName || showCompletedMusic) && (
             <ActiveSection
               title="Music"
               icon={<Music2 className="size-3.5" />}
@@ -300,21 +307,42 @@ export function ActiveSounds({
                 />
               }
             >
-              {lookup.fadingTrackName && (
-                <ActiveRow name={lookup.fadingTrackName} detail="Fading out" nowMs={nowMs} />
+              {lookup.trackName ? (
+                <>
+                  {lookup.fadingTrackName && (
+                    <ActiveRow name={lookup.fadingTrackName} detail="Fading out" nowMs={nowMs} />
+                  )}
+                  <ActiveRow
+                    name={lookup.trackName}
+                    nowMs={nowMs}
+                    progress={
+                      musicPlayback?.durationSec !== undefined
+                        ? {
+                            startedAtMs: nowMs - musicPlayback.positionSec * 1000,
+                            durationMs: musicPlayback.durationSec * 1000,
+                          }
+                        : undefined
+                    }
+                  />
+                </>
+              ) : (
+                <ActiveRow
+                  name="Music finished"
+                  detail="Play once complete"
+                  nowMs={nowMs}
+                  control={
+                    <button
+                      type="button"
+                      className="relative z-10 flex size-6 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-surface-1"
+                      onClick={() => void AudioEngine.getInstance().replayMusic()}
+                      aria-label="Replay music"
+                      title="Replay music without restarting ambience"
+                    >
+                      <RotateCcw className="size-3.5" style={{ color: lookup.climateColor }} />
+                    </button>
+                  }
+                />
               )}
-              <ActiveRow
-                name={lookup.trackName}
-                nowMs={nowMs}
-                progress={
-                  musicPlayback?.durationSec !== undefined
-                    ? {
-                        startedAtMs: nowMs - musicPlayback.positionSec * 1000,
-                        durationMs: musicPlayback.durationSec * 1000,
-                      }
-                    : undefined
-                }
-              />
             </ActiveSection>
           )}
           {isPlaying &&

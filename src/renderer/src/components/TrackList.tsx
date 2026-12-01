@@ -30,6 +30,8 @@ export function TrackList({
   const activeClimateId = useAudioStore((state) => state.activeClimateId)
   const activeTrackId = useAudioStore((state) => state.activeTrackId)
   const isPlaying = useAudioStore((state) => state.isPlaying)
+  const isFadingToSilence = useAudioStore((state) => state.isFadingToSilence)
+  const isTrackLoading = useAudioStore((state) => state.isTrackLoading)
   const sorted = [...tracks].sort((a, b) => a.order - b.order)
   const [draggedTrackId, setDraggedTrackId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<{
@@ -118,6 +120,11 @@ export function TrackList({
               activeTrackId,
               isPlaying,
             })}
+            disablePlaybackAction={
+              activeClimateId === climateId &&
+              activeTrackId === track.id &&
+              (isFadingToSilence || isTrackLoading)
+            }
             onPlay={onPlayTrack}
             isDragging={draggedTrackId === track.id}
             dropPosition={dropTarget?.trackId === track.id ? dropTarget.position : null}

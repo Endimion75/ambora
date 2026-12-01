@@ -122,11 +122,13 @@ interface ClimatePlaybackSnapshot {
   trackId: string
   positionSec: number
   trackFingerprint: string
+  playedOnceTrackIds?: string[]
 }
 
 interface ResolvedClimatePlaybackSnapshot {
   trackIndex: number
   positionSec: number
+  playedOnceTrackIds?: string[]
 }
 
 const FADE_IN_DURATION = 1
@@ -150,6 +152,11 @@ export class AudioEngine {
 
   private currentClimate: Climate | null = null
   private currentTrackIndex = 0
+  /**
+   * Stable track IDs already played in the active Play-once run. Ephemeral
+   * runtime state (never persisted or exported). Adapted from Elettrico's a95054d.
+   */
+  private playedOnceTrackIds = new Set<string>()
   private pendingActiveChannelId: ChannelId | null = null
   private activationSeq = 0
   private isActivationLoading = false
@@ -289,6 +296,7 @@ export class AudioEngine {
       activeTrackId: string | null
       isFadingToSilence: boolean
       isTrackLoading: boolean
+      isMusicCompleted: boolean
     }>,
   ): void {
     const store = useAudioStore.getState()
@@ -298,6 +306,7 @@ export class AudioEngine {
     if (updates.isFadingToSilence !== undefined)
       store.setIsFadingToSilence(updates.isFadingToSilence)
     if (updates.isTrackLoading !== undefined) store.setIsTrackLoading(updates.isTrackLoading)
+    if (updates.isMusicCompleted !== undefined) store.setIsMusicCompleted(updates.isMusicCompleted)
   }
 
   private subscribeToVolumeChanges(): void {
@@ -390,17 +399,61 @@ export class AudioEngine {
     )
   }
 
+  private isOnceMode(climate: Climate | null = this.currentClimate): boolean {
+    return climate?.musicPlaybackMode === 'once'
+  }
+
+  private isShuffleOrder(climate: Climate | null = this.currentClimate): boolean {
+    return (climate?.musicTrackOrder ?? 'shuffle') === 'shuffle'
+  }
+
+  private markTrackPlayedOnce(trackId: string): void {
+    if (this.isOnceMode()) {
+      this.playedOnceTrackIds.add(trackId)
+    }
+  }
+
+  private onceExcludedTrackIds(tracks: readonly Track[]): Set<string> {
+    const excluded = this.disabledTrackIds(tracks)
+    if (this.isOnceMode()) {
+      for (const trackId of this.playedOnceTrackIds) {
+        excluded.add(trackId)
+      }
+    }
+    return excluded
+  }
+
+  private hasUnplayedOnceTrack(climate: Climate | null = this.currentClimate): boolean {
+    if (!climate || !this.isOnceMode(climate)) return true
+    return climate.tracks.some(
+      (track) =>
+        isTrackEnabled(track) &&
+        !this.failedTrackIds.has(track.id) &&
+        !this.playedOnceTrackIds.has(track.id),
+    )
+  }
+
   private getNextTrackIndex(): number {
     if (!this.currentClimate || this.currentClimate.tracks.length === 0) return -1
     const sorted = this.sortedTracks(this.currentClimate)
-    const disabled = this.disabledTrackIds(sorted)
-    const enabledCount = sorted.length - disabled.size
-    if (enabledCount === 0) return -1
+    const isOnce = this.isOnceMode(this.currentClimate)
+    const hardExcluded = this.onceExcludedTrackIds(sorted)
+    const eligibleCount = sorted.filter(
+      (track) => !hardExcluded.has(track.id) && (!isOnce || !this.failedTrackIds.has(track.id)),
+    ).length
+    if (eligibleCount === 0) return -1
 
     const ids = sorted.map((t) => t.id)
+    const allowFailedFallback = !isOnce
 
-    if (!useAudioStore.getState().isShuffled || enabledCount <= 1) {
-      return nextSequentialIndex(this.currentTrackIndex, ids, this.failedTrackIds, disabled)
+    if (!this.isShuffleOrder(this.currentClimate) || eligibleCount <= 1) {
+      return nextSequentialIndex(
+        this.currentTrackIndex,
+        ids,
+        this.failedTrackIds,
+        hardExcluded,
+        allowFailedFallback,
+      )
     }
 
     return this.shuffleBag.next(
@@ -408,7 +461,8 @@ export class AudioEngine {
       this.failedTrackIds,
       this.currentTrackIndex,
       this.getShuffleFingerprint(sorted),
-      disabled,
+      hardExcluded,
+      allowFailedFallback,
     )
   }
 
@@ -428,6 +482,9 @@ export class AudioEngine {
       trackId: track.id,
       positionSec: channel.player.getCurrentTime(),
       trackFingerprint: this.getTrackSetFingerprint(this.currentClimate),
+      ...(this.isOnceMode(this.currentClimate)
+        ? { playedOnceTrackIds: [...this.playedOnceTrackIds] }
+        : {}),
     })
   }
 
@@ -445,7 +502,11 @@ export class AudioEngine {
       this.climateSnapshots.delete(climate.id)
       return null
     }
-    return { trackIndex, positionSec: snapshot.positionSec }
+    return {
+      trackIndex,
+      positionSec: snapshot.positionSec,
+      ...(snapshot.playedOnceTrackIds ? { playedOnceTrackIds: snapshot.playedOnceTrackIds } : {}),
+    }
   }
 
   private async loadAndPlayOnChannel(
@@ -669,8 +730,12 @@ export class AudioEngine {
     const remaining = duration - player.getCurrentTime()
     if (remaining > crossfade + NEAR_END_PRELOAD_MARGIN) return
 
+    // In Play-once mode, let the final track play all the way to its natural end.
+    if (this.isOnceMode() && !this.hasUnplayedOnceTrack()) return
+
     const nextIdx = this.getNextTrackIndex()
     if (nextIdx === -1) {
+      if (this.isOnceMode()) return
       this.stopMusicOnly()
       return
     }
@@ -699,9 +764,18 @@ export class AudioEngine {
 
     if (!this.currentClimate) return
 
+    if (this.isOnceMode() && !this.hasUnplayedOnceTrack()) {
+      this.finishOncePlayback(0)
+      return
+    }
+
     const nextIdx = this.getNextTrackIndex()
     if (nextIdx === -1) {
-      this.stopMusicOnly()
+      if (this.isOnceMode()) {
+        this.finishOncePlayback(0)
+      } else {
+        this.stopMusicOnly()
+      }
       return
     }
 
@@ -728,6 +802,31 @@ export class AudioEngine {
     this.engineState = 'playing'
   }
 
+  private handleOnceAdvanceExhausted(enabledTracks: readonly Track[]): void {
+    if (this.playedOnceTrackIds.size > 0) {
+      const outChannel = this.channelA && this.channelB ? this.getActiveChannel() : null
+      const outStillPlaying = Boolean(outChannel?.player && !outChannel.player.hasEnded())
+      this.finishOncePlayback(outStillPlaying ? FADE_IN_DURATION : 0)
+      return
+    }
+
+    const failedCount = enabledTracks.filter((t) => this.failedTrackIds.has(t.id)).length
+    audioLog('select', 'advance-exhausted', {
+      failedCount,
+      trackCount: enabledTracks.length,
+    })
+    toast.error(
+      failedCount >= enabledTracks.length
+        ? 'All tracks failed to load'
+        : `${failedCount} of ${enabledTracks.length} tracks couldn't be played`,
+    )
+    if ((this.currentClimate?.ambientLayers ?? []).length > 0) {
+      this.stopMusicOnly(0)
+    } else {
+      this.goIdle()
+    }
+  }
+
   private async advanceToTrack(
     nextIndex: number,
     crossfadeDuration: number = TRACK_CROSSFADE_DURATION,
@@ -741,10 +840,17 @@ export class AudioEngine {
       return
     }
 
-    const disabled = this.disabledTrackIds(sorted)
+    const isOnce = this.isOnceMode()
+    const hardExcluded = this.onceExcludedTrackIds(sorted)
+    const allowFailedFallback = !isOnce
     const enabledTracks = sorted.filter(isTrackEnabled)
     if (enabledTracks.length === 0) {
       this.stopMusicOnly()
+      return
+    }
+
+    if (isOnce && !this.hasUnplayedOnceTrack()) {
+      this.handleOnceAdvanceExhausted(enabledTracks)
       return
     }
 
@@ -759,21 +865,33 @@ export class AudioEngine {
         trackCount: enabledTracks.length,
       })
       toast.error('All tracks failed to load')
-      this.goIdle()
+      if (isOnce && (this.currentClimate.ambientLayers ?? []).length > 0) {
+        this.stopMusicOnly(0)
+      } else {
+        this.goIdle()
+      }
       return
     }
 
     let idx =
-      nextIndex >= 0 && nextIndex < sorted.length && !disabled.has(sorted[nextIndex].id)
+      nextIndex >= 0 &&
+      nextIndex < sorted.length &&
+      !hardExcluded.has(sorted[nextIndex].id) &&
+      (!isOnce || !this.failedTrackIds.has(sorted[nextIndex].id))
         ? nextIndex
         : nextSequentialIndex(
             nextIndex < 0 ? -1 : nextIndex % sorted.length,
             ids,
             this.failedTrackIds,
-            disabled,
+            hardExcluded,
+            allowFailedFallback,
           )
     if (idx === -1) {
-      this.stopMusicOnly()
+      if (isOnce) {
+        this.handleOnceAdvanceExhausted(enabledTracks)
+      } else {
+        this.stopMusicOnly()
+      }
       return
     }
 
@@ -781,27 +899,38 @@ export class AudioEngine {
       this.currentTrackIndex = idx
       const track = sorted[idx]
 
-      if (disabled.has(track.id)) {
-        idx = nextSequentialIndex(idx, ids, this.failedTrackIds, disabled)
+      if (hardExcluded.has(track.id)) {
+        idx = nextSequentialIndex(idx, ids, this.failedTrackIds, hardExcluded, allowFailedFallback)
         if (idx === -1) {
-          this.stopMusicOnly()
+          if (isOnce) {
+            this.handleOnceAdvanceExhausted(enabledTracks)
+          } else {
+            this.stopMusicOnly()
+          }
           return
         }
         continue
       }
 
-      // Skip tracks already known to fail (unless every enabled track has failed) so a
-      // few broken files don't repeatedly interrupt or collapse selection.
-      if (this.failedTrackIds.has(track.id) && failedEnabledCount < enabledTracks.length) {
-        idx = nextSequentialIndex(idx, ids, this.failedTrackIds, disabled)
+      // Skip tracks already known to fail (unless every enabled track has failed in loop mode)
+      // so a few broken files don't repeatedly interrupt or collapse selection.
+      if (
+        this.failedTrackIds.has(track.id) &&
+        (isOnce || failedEnabledCount < enabledTracks.length)
+      ) {
+        idx = nextSequentialIndex(idx, ids, this.failedTrackIds, hardExcluded, allowFailedFallback)
         if (idx === -1) {
-          this.stopMusicOnly()
+          if (isOnce) {
+            this.handleOnceAdvanceExhausted(enabledTracks)
+          } else {
+            this.stopMusicOnly()
+          }
           return
         }
         continue
       }
 
-      this.updateStore({ activeTrackId: track.id })
+      this.updateStore({ activeTrackId: track.id, isMusicCompleted: false })
 
       const inId = this.getInactiveChannelId()
       const inChannel = this.getChannel(inId)
@@ -811,6 +940,7 @@ export class AudioEngine {
       const loaded = await this.loadAndPlayOnChannel(inChannel, track, undefined, mySeq)
       if (this.activationSeq !== mySeq) return
       if (loaded) {
+        this.markTrackPlayedOnce(track.id)
         const incomingTrackSource = track.source
 
         if (outChannel.volumeController) {
@@ -874,11 +1004,20 @@ export class AudioEngine {
         return
       }
 
-      idx = nextSequentialIndex(idx, ids, this.failedTrackIds, disabled)
+      idx = nextSequentialIndex(idx, ids, this.failedTrackIds, hardExcluded, allowFailedFallback)
       if (idx === -1) {
-        this.stopMusicOnly()
+        if (isOnce) {
+          this.handleOnceAdvanceExhausted(enabledTracks)
+        } else {
+          this.stopMusicOnly()
+        }
         return
       }
+    }
+
+    if (isOnce) {
+      this.handleOnceAdvanceExhausted(enabledTracks)
+      return
     }
 
     // Nothing in this pass could load. Keep the message honest about how many
@@ -895,6 +1034,70 @@ export class AudioEngine {
         : `${failedCount} of ${enabledTracks.length} tracks couldn't be played`,
     )
     this.goIdle()
+  }
+
+  /**
+   * Finish a Play-once music run while leaving ambient layers and soundboard
+   * playback completely unaffected. Adapted from Elettrico's a95054d.
+   */
+  private finishOncePlayback(fadeOutSec = 0): void {
+    const climate = this.currentClimate
+    if (!climate) return
+
+    const mySeq = ++this.activationSeq
+    this.isActivationLoading = false
+    this.autoAdvancing = false
+    this.stopYouTubeAGC()
+    this.cancelActiveLufs()
+    this.climateSnapshots.delete(climate.id)
+
+    if (this.engineState === 'crossfading') {
+      this.completePendingCrossfade()
+    }
+    this.crossfadeManager.cancelAll()
+
+    const activeChannel = this.channelA && this.channelB ? this.getActiveChannel() : null
+    const inactiveChannel =
+      this.channelA && this.channelB ? this.getChannel(this.getInactiveChannelId()) : null
+
+    if (inactiveChannel) {
+      this.disposeChannel(inactiveChannel)
+    }
+    if (activeChannel) {
+      if (fadeOutSec > 0 && activeChannel.volumeController) {
+        this.crossfadeManager.fadeChannel(
+          activeChannel.id,
+          activeChannel.volumeController,
+          0,
+          fadeOutSec,
+          () => {
+            if (this.activationSeq !== mySeq) return
+            this.disposeChannel(activeChannel)
+            removeOrphanedYouTubeContainers()
+          },
+        )
+      } else {
+        this.disposeChannel(activeChannel)
+        removeOrphanedYouTubeContainers()
+      }
+    } else {
+      if (this.channelA) this.disposeChannel(this.channelA)
+      if (this.channelB) this.disposeChannel(this.channelB)
+      removeOrphanedYouTubeContainers()
+    }
+
+    this.pendingActiveChannelId = null
+    useAudioStore.getState().clearAllFadeAnimations()
+
+    const ambientContinues = (climate.ambientLayers ?? []).length > 0
+    this.engineState = ambientContinues ? 'ambient' : 'idle'
+    this.updateStore({
+      activeTrackId: null,
+      isPlaying: ambientContinues,
+      isFadingToSilence: false,
+      isTrackLoading: false,
+      isMusicCompleted: true,
+    })
   }
 
   /**
@@ -953,20 +1156,29 @@ export class AudioEngine {
     this.updateStore({
       activeTrackId: null,
       isTrackLoading: false,
+      isMusicCompleted: false,
     })
   }
 
   /**
    * Start music playback on the already-active climate without restarting its
    * ambient stack. Used when tracks are re-enabled after all tracks were
-   * disabled, or when playing/resuming into an active ambience-only state.
+   * disabled, when replaying completed Play-once music, or when playing/resuming
+   * into an active ambience-only state.
    */
   private async startMusicOnActiveClimate(preferredTrackIndex?: number): Promise<void> {
     if (!this.currentClimate) return
     const sorted = this.sortedTracks(this.currentClimate)
-    const disabled = this.disabledTrackIds(sorted)
+    const isOnce = this.isOnceMode(this.currentClimate)
+    const hardExcluded = this.onceExcludedTrackIds(sorted)
+    const allowFailedFallback = !isOnce
     const enabledTracks = sorted.filter(isTrackEnabled)
     if (enabledTracks.length === 0) return
+
+    const eligibleTracks = sorted.filter(
+      (track) => !hardExcluded.has(track.id) && (!isOnce || !this.failedTrackIds.has(track.id)),
+    )
+    if (eligibleTracks.length === 0) return
 
     const ids = sorted.map((t) => t.id)
     let idx: number
@@ -974,19 +1186,23 @@ export class AudioEngine {
       preferredTrackIndex !== undefined &&
       preferredTrackIndex >= 0 &&
       preferredTrackIndex < sorted.length &&
-      !disabled.has(sorted[preferredTrackIndex].id)
+      !hardExcluded.has(sorted[preferredTrackIndex].id) &&
+      (!isOnce || !this.failedTrackIds.has(sorted[preferredTrackIndex].id))
     ) {
       idx = preferredTrackIndex
-    } else if (useAudioStore.getState().isShuffled && enabledTracks.length > 1) {
+    } else if (this.isShuffleOrder(this.currentClimate) && eligibleTracks.length > 1) {
       idx = this.shuffleBag.next(
         ids,
         this.failedTrackIds,
         -1,
         this.getShuffleFingerprint(sorted),
-        disabled,
+        hardExcluded,
+        allowFailedFallback,
       )
     } else {
-      idx = sorted.findIndex(isTrackEnabled)
+      idx = sorted.findIndex(
+        (track) => !hardExcluded.has(track.id) && (!isOnce || !this.failedTrackIds.has(track.id)),
+      )
     }
     if (idx === -1) return
 
@@ -1002,25 +1218,32 @@ export class AudioEngine {
     this.pendingActiveChannelId = null
     this.isActivationLoading = false
     this.autoAdvancing = true
-    this.updateStore({ isTrackLoading: true })
+    this.updateStore({ isTrackLoading: true, isMusicCompleted: false })
 
     try {
       const channel = this.getChannel('A')
       for (let attempts = 0; attempts < enabledTracks.length; attempts++) {
         const track = sorted[idx]
-        if (!track || disabled.has(track.id)) {
-          idx = nextSequentialIndex(idx, ids, this.failedTrackIds, disabled)
+        if (!track || hardExcluded.has(track.id) || (isOnce && this.failedTrackIds.has(track.id))) {
+          idx = nextSequentialIndex(
+            idx,
+            ids,
+            this.failedTrackIds,
+            hardExcluded,
+            allowFailedFallback,
+          )
           if (idx === -1) break
           continue
         }
 
         this.currentTrackIndex = idx
-        this.updateStore({ activeTrackId: track.id })
+        this.updateStore({ activeTrackId: track.id, isMusicCompleted: false })
 
         const loaded = await this.loadAndPlayOnChannel(channel, track, 0, mySeq)
         if (this.activationSeq !== mySeq) return
 
         if (loaded) {
+          this.markTrackPlayedOnce(track.id)
           channel.state = 'active'
           this.engineState = 'playing'
           if (track.source === 'youtube') {
@@ -1037,13 +1260,17 @@ export class AudioEngine {
           return
         }
 
-        idx = nextSequentialIndex(idx, ids, this.failedTrackIds, disabled)
+        idx = nextSequentialIndex(idx, ids, this.failedTrackIds, hardExcluded, allowFailedFallback)
         if (idx === -1) break
       }
 
       if (this.activationSeq === mySeq) {
         toast.error('All tracks failed to load')
-        this.stopMusicOnly(0)
+        if ((this.currentClimate?.ambientLayers ?? []).length > 0) {
+          this.stopMusicOnly(0)
+        } else {
+          this.goIdle(0)
+        }
       }
     } finally {
       if (this.activationSeq === mySeq) {
@@ -1062,7 +1289,11 @@ export class AudioEngine {
 
     const nextIdx = this.getNextTrackIndex()
     if (nextIdx === -1) {
-      this.stopMusicOnly()
+      if (this.isOnceMode()) {
+        this.finishOncePlayback(FADE_IN_DURATION)
+      } else {
+        this.stopMusicOnly()
+      }
       return
     }
 
@@ -1107,6 +1338,7 @@ export class AudioEngine {
 
     this.currentClimate = null
     this.currentTrackIndex = 0
+    this.playedOnceTrackIds.clear()
     this.pendingRestartClimateId = null
     this.failedTrackIds.clear()
     this.shuffleBag.reset()
@@ -1117,6 +1349,7 @@ export class AudioEngine {
       activeTrackId: null,
       isFadingToSilence: false,
       isTrackLoading: false,
+      isMusicCompleted: false,
     })
   }
 
@@ -1127,11 +1360,18 @@ export class AudioEngine {
   }
 
   /**
-   * Forget in-memory resume points for all climates. Currently playing audio
-   * keeps playing; future activations and resumes start from track 1 / 0:00.
+   * Forget in-memory resume points and Play-once history for all climates.
+   * Currently playing audio keeps playing; future activations and resumes start
+   * from track 1 / 0:00 with a fresh Play-once run.
    */
   resetClimatePositions(): void {
     this.climateSnapshots.clear()
+    this.playedOnceTrackIds.clear()
+    const activeTrackId = useAudioStore.getState().activeTrackId
+    if (this.isOnceMode() && this.engineState === 'playing' && activeTrackId) {
+      this.playedOnceTrackIds.add(activeTrackId)
+    }
+    this.shuffleBag.reset()
     this.pendingRestartClimateId = this.currentClimate?.id ?? null
   }
 
@@ -1146,8 +1386,8 @@ export class AudioEngine {
     const storeState = useAudioStore.getState()
 
     // Every climate entry point uses this method (desktop cards and the
-    // phone remote). Re-selecting the active climate after it was stopped is
-    // a resume request, not a new activation.
+    // phone remote). Re-selecting the active climate after it was stopped (or
+    // after a music-only Play-once playlist finished) resumes / starts a fresh run.
     if (
       !startTrackId &&
       storeState.activeClimateId === climate.id &&
@@ -1155,6 +1395,20 @@ export class AudioEngine {
       !storeState.isFadingToSilence
     ) {
       this.resume()
+      return
+    }
+
+    // Re-selecting an active ambience climate after Play-once music completed
+    // replays the music without restarting the running ambient stack.
+    if (
+      !startTrackId &&
+      storeState.activeClimateId === climate.id &&
+      storeState.isPlaying &&
+      this.engineState === 'ambient' &&
+      storeState.isMusicCompleted &&
+      climate.tracks.some(isTrackEnabled)
+    ) {
+      await this.replayMusic()
       return
     }
 
@@ -1242,7 +1496,7 @@ export class AudioEngine {
     } else if (snapshot) {
       startTrackIndex = snapshot.trackIndex % sorted.length
       startPositionSec = snapshot.positionSec ?? 0
-    } else if (useAudioStore.getState().isShuffled && enabledTracks.length > 1) {
+    } else if (this.isShuffleOrder(climate) && enabledTracks.length > 1) {
       const nextIdx = this.shuffleBag.next(
         ids,
         this.failedTrackIds,
@@ -1259,6 +1513,10 @@ export class AudioEngine {
 
     this.currentClimate = climate
     this.currentTrackIndex = startTrackIndex
+    this.playedOnceTrackIds =
+      this.isOnceMode(climate) && !startTrackId && !forceRestart && snapshot?.playedOnceTrackIds
+        ? new Set(snapshot.playedOnceTrackIds)
+        : new Set<string>()
 
     if (
       this.engineState === 'idle' ||
@@ -1285,6 +1543,7 @@ export class AudioEngine {
         activeTrackId: track.id,
         isPlaying: true,
         isFadingToSilence: false,
+        isMusicCompleted: false,
       })
 
       const loaded = await this.loadAndPlayOnChannel(channel, track, startPositionSec, mySeq)
@@ -1293,6 +1552,7 @@ export class AudioEngine {
       this.isActivationLoading = false
       this.updateStore({ isTrackLoading: false })
       if (loaded) {
+        this.markTrackPlayedOnce(track.id)
         channel.state = 'active'
         this.engineState = 'playing'
 
@@ -1314,9 +1574,15 @@ export class AudioEngine {
           FADE_IN_DURATION,
         )
       } else {
-        // Try next enabled tracks
+        // Try next eligible tracks without repeating played/failed tracks in once mode
         await this.advanceToTrack(
-          nextSequentialIndex(startTrackIndex, ids, this.failedTrackIds, disabled),
+          nextSequentialIndex(
+            startTrackIndex,
+            ids,
+            this.failedTrackIds,
+            this.onceExcludedTrackIds(sorted),
+            !this.isOnceMode(climate),
+          ),
         )
       }
     } else {
@@ -1336,6 +1602,7 @@ export class AudioEngine {
         activeTrackId: track.id,
         isPlaying: true,
         isFadingToSilence: false,
+        isMusicCompleted: false,
       })
 
       // Ambient rides the same crossfade as the music: the outgoing climate's
@@ -1349,6 +1616,7 @@ export class AudioEngine {
       this.isActivationLoading = false
       this.updateStore({ isTrackLoading: false })
       if (loaded) {
+        this.markTrackPlayedOnce(track.id)
         this.engineState = 'crossfading'
         this.pendingActiveChannelId = inId
         outChannel.state = 'fading-out'
@@ -1402,7 +1670,13 @@ export class AudioEngine {
         )
       } else {
         await this.advanceToTrack(
-          nextSequentialIndex(startTrackIndex, ids, this.failedTrackIds, disabled),
+          nextSequentialIndex(
+            startTrackIndex,
+            ids,
+            this.failedTrackIds,
+            this.onceExcludedTrackIds(sorted),
+            !this.isOnceMode(climate),
+          ),
         )
       }
     }
@@ -1450,6 +1724,7 @@ export class AudioEngine {
 
     this.currentClimate = climate
     this.currentTrackIndex = 0
+    this.playedOnceTrackIds.clear()
     this.failedTrackIds.clear()
     this.shuffleBag.reset()
     this.autoAdvancing = false
@@ -1461,6 +1736,7 @@ export class AudioEngine {
       activeTrackId: null,
       isPlaying: true,
       isFadingToSilence: false,
+      isMusicCompleted: false,
     })
 
     const store = useAudioStore.getState()
@@ -1486,6 +1762,52 @@ export class AudioEngine {
     this.ambient.startClimate(useAmbientPresetStore.getState().resolveClimate(climate), duration)
   }
 
+  /**
+   * Intentionally start a fresh music run on the active climate without
+   * restarting its running ambient layers. Works for both ambience+music
+   * climates and music-only climates after Play-once completion.
+   */
+  async replayMusic(): Promise<void> {
+    const climate = this.currentClimate
+    if (!climate) return
+
+    const store = useAudioStore.getState()
+    if (
+      store.activeClimateId !== climate.id ||
+      store.isFadingToSilence ||
+      store.isTrackLoading ||
+      this.autoAdvancing
+    ) {
+      return
+    }
+
+    const enabledTracks = this.sortedTracks(climate).filter(isTrackEnabled)
+    if (enabledTracks.length === 0) {
+      toast.error(
+        climate.tracks.length === 0
+          ? 'This climate has no tracks'
+          : 'All music tracks in this climate are disabled',
+      )
+      return
+    }
+
+    this.playedOnceTrackIds.clear()
+    this.failedTrackIds.clear()
+    this.shuffleBag.reset()
+    this.climateSnapshots.delete(climate.id)
+    if (this.pendingRestartClimateId === climate.id) {
+      this.pendingRestartClimateId = null
+    }
+    this.updateStore({ isMusicCompleted: false })
+
+    if (this.engineState === 'ambient' && store.isPlaying) {
+      await this.startMusicOnActiveClimate()
+      return
+    }
+
+    await this.activateClimate(climate)
+  }
+
   async nextTrack(): Promise<void> {
     if (!this.currentClimate) return
 
@@ -1496,7 +1818,12 @@ export class AudioEngine {
     if (this.engineState !== 'playing') return
     if (this.autoAdvancing || useAudioStore.getState().isTrackLoading) return
     const nextIdx = this.getNextTrackIndex()
-    if (nextIdx === -1) return
+    if (nextIdx === -1) {
+      if (this.isOnceMode()) {
+        this.finishOncePlayback(FADE_IN_DURATION)
+      }
+      return
+    }
 
     const mySeq = ++this.activationSeq
     // Hold the guard for the load so a near-end poll tick can't start a second,
@@ -1526,6 +1853,11 @@ export class AudioEngine {
     if (this.engineState === 'ambient') {
       const store = useAudioStore.getState()
       if (store.isPlaying && !store.isFadingToSilence && !this.autoAdvancing) {
+        // Explicitly selecting a track starts a fresh Play-once run from that track.
+        this.playedOnceTrackIds.clear()
+        this.failedTrackIds.clear()
+        this.shuffleBag.reset()
+        this.updateStore({ isMusicCompleted: false })
         await this.startMusicOnActiveClimate(trackIndex)
       }
       return
@@ -1537,6 +1869,13 @@ export class AudioEngine {
 
     if (this.engineState !== 'playing') return
     if (this.autoAdvancing || useAudioStore.getState().isTrackLoading) return
+
+    // Explicitly selecting a track starts a fresh Play-once run from that track.
+    this.playedOnceTrackIds.clear()
+    this.failedTrackIds.clear()
+    this.shuffleBag.reset()
+    this.updateStore({ isMusicCompleted: false })
+
     const mySeq = ++this.activationSeq
     this.autoAdvancing = true
     this.updateStore({ isTrackLoading: true })
@@ -1556,6 +1895,8 @@ export class AudioEngine {
 
     const previousClimate = this.currentClimate
     const previousVolume = previousClimate.musicVolume ?? 100
+    const previousPlaybackMode = previousClimate.musicPlaybackMode ?? 'loop'
+    const previousTrackOrder = previousClimate.musicTrackOrder ?? 'shuffle'
     const previousTracks = previousClimate.tracks
     const previousEnabledCount = previousTracks.filter(isTrackEnabled).length
     const previouslyDisabled = this.disabledTrackIds(previousTracks)
@@ -1565,6 +1906,15 @@ export class AudioEngine {
       if (previouslyDisabled.has(track.id) && isTrackEnabled(track)) {
         this.failedTrackIds.delete(track.id)
       }
+    }
+
+    // Prune track IDs that were removed from this climate.
+    const currentTrackIds = new Set(climate.tracks.map((track) => track.id))
+    for (const id of this.playedOnceTrackIds) {
+      if (!currentTrackIds.has(id)) this.playedOnceTrackIds.delete(id)
+    }
+    for (const id of this.failedTrackIds) {
+      if (!currentTrackIds.has(id)) this.failedTrackIds.delete(id)
     }
 
     this.currentClimate = climate
@@ -1581,16 +1931,36 @@ export class AudioEngine {
 
     const sorted = this.sortedTracks(climate)
     const enabledTracks = sorted.filter(isTrackEnabled)
-    const snapshot = this.climateSnapshots.get(climate.id)
+    const store = useAudioStore.getState()
+    const activeTrackId = store.activeTrackId
+    let snapshot = this.climateSnapshots.get(climate.id)
     if (snapshot) {
-      const snapTrack = sorted.find((track) => track.id === snapshot.trackId)
+      const snapTrack = sorted.find((track) => track.id === snapshot!.trackId)
       if (!snapTrack || !isTrackEnabled(snapTrack)) {
         this.climateSnapshots.delete(climate.id)
+        snapshot = undefined
       }
     }
 
-    const store = useAudioStore.getState()
-    const activeTrackId = store.activeTrackId
+    const nextPlaybackMode = climate.musicPlaybackMode ?? 'loop'
+    const nextTrackOrder = climate.musicTrackOrder ?? 'shuffle'
+    if (previousPlaybackMode !== nextPlaybackMode) {
+      this.playedOnceTrackIds.clear()
+      if (nextPlaybackMode === 'once' && activeTrackId) {
+        this.playedOnceTrackIds.add(activeTrackId)
+      }
+      this.shuffleBag.reset()
+      if (snapshot) {
+        if (nextPlaybackMode === 'once') {
+          snapshot.playedOnceTrackIds = activeTrackId ? [activeTrackId] : []
+        } else {
+          delete snapshot.playedOnceTrackIds
+        }
+      }
+    } else if (previousTrackOrder !== nextTrackOrder) {
+      // Changing track order mid-run preserves the active track, ambience, and Play-once history.
+      this.shuffleBag.reset()
+    }
 
     if (activeTrackId) {
       const activeIndex = sorted.findIndex((track) => track.id === activeTrackId)
@@ -1608,7 +1978,11 @@ export class AudioEngine {
               this.stopMusicOnly()
             }
           } else if (!store.isPlaying && !store.isFadingToSilence) {
-            this.stopMusicOnly(0)
+            if (this.isOnceMode() && !this.hasUnplayedOnceTrack()) {
+              this.finishOncePlayback(0)
+            } else {
+              this.stopMusicOnly(0)
+            }
           }
         }
       } else {
@@ -1621,11 +1995,13 @@ export class AudioEngine {
     }
 
     // Music had stopped because every track in this active climate was disabled.
-    // Re-enabling a track resumes music without restarting the climate or ambient stack.
+    // Re-enabling a track resumes music without restarting the climate or ambient stack —
+    // unless a Play-once run had already completed (never auto-restart on edit).
     if (
       this.engineState === 'ambient' &&
       store.isPlaying &&
       !store.isFadingToSilence &&
+      !store.isMusicCompleted &&
       previousTracks.length > 0 &&
       previousEnabledCount === 0 &&
       enabledTracks.length > 0
@@ -1638,6 +2014,9 @@ export class AudioEngine {
     if (this.engineState === 'ambient') {
       this.fadeAmbientOnlyToSilence()
       return
+    }
+    if (this.engineState === 'crossfading') {
+      this.completePendingCrossfade()
     }
     if (this.engineState !== 'playing') return
 
@@ -1715,13 +2094,21 @@ export class AudioEngine {
       return
     }
 
+    if (store.isMusicCompleted && enabledTracks.length > 0) {
+      // Starting a fresh Play-once run after completion clears history.
+      this.playedOnceTrackIds.clear()
+      this.failedTrackIds.clear()
+      this.shuffleBag.reset()
+      this.updateStore({ isMusicCompleted: false })
+    }
+
     if (this.engineState === 'ambient') {
       if (enabledTracks.length === 0 && !hasAmbientLayers) {
         toast.error('All music tracks in this climate are disabled')
         return
       }
       this.ensureContext()
-      this.updateStore({ isPlaying: true, isFadingToSilence: false })
+      this.updateStore({ isPlaying: true, isFadingToSilence: false, isMusicCompleted: false })
       store.clearAllFadeAnimations()
       store.startFadeAnimation({
         climateId: store.activeClimateId,
@@ -1910,11 +2297,13 @@ export class AudioEngine {
     this.engineState = 'idle'
     this.isActivationLoading = false
 
+    this.playedOnceTrackIds.clear()
     this.failedTrackIds.clear()
     this.shuffleBag.reset()
     this.climateSnapshots.clear()
     this.pendingRestartClimateId = null
     useAudioStore.getState().setIsTrackLoading(false)
+    useAudioStore.getState().setIsMusicCompleted(false)
     AudioEngine.instance = null
   }
 }

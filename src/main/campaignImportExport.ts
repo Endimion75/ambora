@@ -1,12 +1,20 @@
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
-import type { AmbientClipOrder, AmbientMode, AudioPathCheckEntry } from '../shared/types'
+import type {
+  AmbientClipOrder,
+  AmbientMode,
+  AudioPathCheckEntry,
+  MusicPlaybackMode,
+  MusicTrackOrder,
+} from '../shared/types'
 import { AMBORA_FILE_VERSION } from '../shared/exportTypes'
 import { isReservedPresetName, normalizePresetNameKey } from '../shared/ambientPresets'
 import {
   CAMPAIGN_LIMITS,
   VALID_AMBIENT_CLIP_ORDERS,
   VALID_AMBIENT_MODES,
+  VALID_MUSIC_PLAYBACK_MODES,
+  VALID_MUSIC_TRACK_ORDERS,
   VALID_SOUNDBOARD_MODES,
   VALID_TRACK_SOURCES,
   assertJsonSerializable,
@@ -148,6 +156,20 @@ export function validateExportedCampaignStructure(
     }
     if (!isOptionalFiniteNumber(climate.musicVolume)) {
       return `Export payload climate[${ci}].musicVolume is invalid`
+    }
+    if (
+      climate.musicPlaybackMode !== undefined &&
+      (typeof climate.musicPlaybackMode !== 'string' ||
+        !VALID_MUSIC_PLAYBACK_MODES.has(climate.musicPlaybackMode as MusicPlaybackMode))
+    ) {
+      return `Export payload climate[${ci}].musicPlaybackMode is invalid`
+    }
+    if (
+      climate.musicTrackOrder !== undefined &&
+      (typeof climate.musicTrackOrder !== 'string' ||
+        !VALID_MUSIC_TRACK_ORDERS.has(climate.musicTrackOrder as MusicTrackOrder))
+    ) {
+      return `Export payload climate[${ci}].musicTrackOrder is invalid`
     }
     if (!Array.isArray(climate.tracks)) {
       return `Export payload climate[${ci}].tracks must be an array`

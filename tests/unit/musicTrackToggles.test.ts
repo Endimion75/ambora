@@ -49,6 +49,7 @@ function makeClimate(
     icon: 'Beer',
     order: 0,
     crossfadeDuration: 3,
+    musicTrackOrder: 'sequential',
     tracks,
     ...(options.withAmbient
       ? {
@@ -319,7 +320,6 @@ describe('AudioEngine music track toggles', () => {
       activeTrackId: null,
       isPlaying: false,
       isFadingToSilence: false,
-      isShuffled: false,
       isTrackLoading: false,
       fadeAnimations: [],
     })

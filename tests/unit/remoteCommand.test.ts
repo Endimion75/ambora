@@ -5,10 +5,10 @@ describe('parseRemoteCommand', () => {
   it('accepts known no-payload commands', () => {
     expect(parseRemoteCommand({ type: 'play-pause' })).toEqual({ type: 'play-pause' })
     expect(parseRemoteCommand({ type: 'skip-track' })).toEqual({ type: 'skip-track' })
-    expect(parseRemoteCommand({ type: 'toggle-shuffle' })).toEqual({ type: 'toggle-shuffle' })
   })
 
-  it('rejects unknown types and non-objects', () => {
+  it('rejects unknown or obsolete types and non-objects', () => {
+    expect(parseRemoteCommand({ type: 'toggle-shuffle' })).toBeNull()
     expect(parseRemoteCommand({ type: 'delete-everything' })).toBeNull()
     expect(parseRemoteCommand(null)).toBeNull()
     expect(parseRemoteCommand('play-pause')).toBeNull()

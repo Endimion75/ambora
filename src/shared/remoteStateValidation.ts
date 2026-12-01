@@ -289,7 +289,7 @@ function validatePlaybackState(raw: unknown): PlaybackState | null {
   if (!isFiniteNumber(raw.ambientVolume)) return null
   if (!isFiniteNumber(raw.sfxVolume)) return null
   if (typeof raw.isFadingToSilence !== 'boolean') return null
-  if (typeof raw.isShuffled !== 'boolean') return null
+  if (raw.isMusicCompleted !== undefined && typeof raw.isMusicCompleted !== 'boolean') return null
 
   if (
     !Array.isArray(raw.fadeAnimations) ||
@@ -329,7 +329,7 @@ function validatePlaybackState(raw: unknown): PlaybackState | null {
     ambientVolume: raw.ambientVolume,
     sfxVolume: raw.sfxVolume,
     isFadingToSilence: raw.isFadingToSilence,
-    isShuffled: raw.isShuffled,
+    ...(raw.isMusicCompleted !== undefined ? { isMusicCompleted: raw.isMusicCompleted } : {}),
     fadeAnimations,
     ambientRuntime,
   }
