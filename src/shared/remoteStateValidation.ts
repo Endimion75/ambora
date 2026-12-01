@@ -37,7 +37,7 @@ const REMOTE_LIMITS = {
   maxShortFieldLength: 128,
 } as const
 
-const VALID_AMBIENT_MODES = new Set<AmbientMode>(['loop', 'random', 'oneshot'])
+const VALID_AMBIENT_MODES = new Set<AmbientMode>(['loop', 'random', 'oneshot', 'sequence'])
 const VALID_FADE_DIRECTIONS = new Set<RemoteFadeAnimation['direction']>(['in', 'out'])
 
 // eslint-disable-next-line no-control-regex

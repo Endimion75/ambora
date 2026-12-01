@@ -20,7 +20,7 @@ import { Input } from '@/components/ui/input'
 import { WheelSlider } from '@/components/WheelSlider'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ACCEPTED_AUDIO, ACCEPTED_AUDIO_EXTENSIONS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
-import { AMBIENT_LAYER_DRAG_TYPE, TRACK_DRAG_TYPE } from '@/lib/reorderItems'
+import { isInternalReorderDrag } from '@/lib/reorderItems'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import { SOUND_ICON_MAP, type SoundboardIconName } from '@/lib/soundIconMap'
 import { activeShortcutAssignment } from '@/lib/soundboardShortcuts'
@@ -281,9 +281,6 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
     diagnostics.markProbed(soundId)
     toast.success('Sound file relocated')
   }
-
-  const isInternalReorderDrag = (types: readonly string[]): boolean =>
-    types.includes(TRACK_DRAG_TYPE) || types.includes(AMBIENT_LAYER_DRAG_TYPE)
 
   return (
     <section

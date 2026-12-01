@@ -398,7 +398,7 @@ export function ClimateCard({
                     </div>
                   )}
                   {ambientLayers.map((layer) => {
-                    const isTriggered = layer.mode === 'oneshot'
+                    const isTriggered = layer.mode === 'oneshot' || layer.mode === 'sequence'
                     const enabled = isLive
                       ? (ambientRuntime[layer.id]?.enabled ?? layer.enabled)
                       : layer.enabled

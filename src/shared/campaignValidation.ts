@@ -50,7 +50,7 @@ export const CAMPAIGN_LIMITS = {
 } as const
 
 export const VALID_TRACK_SOURCES = new Set<Track['source']>(['youtube', 'local'])
-export const VALID_AMBIENT_MODES = new Set<AmbientMode>(['loop', 'random', 'oneshot'])
+export const VALID_AMBIENT_MODES = new Set<AmbientMode>(['loop', 'random', 'oneshot', 'sequence'])
 export const VALID_AMBIENT_CLIP_ORDERS = new Set<AmbientClipOrder>([
   'shuffle',
   'random',

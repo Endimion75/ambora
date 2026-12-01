@@ -34,7 +34,7 @@ import { probeLocalTrack } from '@/audio/probeTrack'
 import type { Campaign, Climate, Track } from '@/lib/types'
 import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
-import { TRACK_DRAG_TYPE } from '@/lib/reorderItems'
+import { isInternalReorderDrag } from '@/lib/reorderItems'
 import { normalizeRemoteLabel, remoteLabelFallback } from '../../../shared/remoteLabel'
 import { isTrackEnabled } from '../../../shared/track'
 
@@ -190,7 +190,7 @@ export function ClimateDetail({
   }
 
   function handleDragOver(e: React.DragEvent): void {
-    if (e.dataTransfer.types.includes(TRACK_DRAG_TYPE)) return
+    if (isInternalReorderDrag(e.dataTransfer.types)) return
     e.preventDefault()
     e.dataTransfer.dropEffect = 'copy'
     setIsDragOver(true)
@@ -204,7 +204,7 @@ export function ClimateDetail({
   }
 
   function handleDrop(e: React.DragEvent): void {
-    if (e.dataTransfer.types.includes(TRACK_DRAG_TYPE)) return
+    if (isInternalReorderDrag(e.dataTransfer.types)) return
     e.preventDefault()
     setIsDragOver(false)
     handleDropFiles(Array.from(e.dataTransfer.files))

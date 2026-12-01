@@ -331,7 +331,7 @@ export function ActiveSounds({
                 ))}
                 {lookup.ambientLayers.map((layer) => {
                   const runtime = ambientRuntime[layer.id]
-                  const isTrigger = layer.mode === 'oneshot'
+                  const isTrigger = layer.mode === 'oneshot' || layer.mode === 'sequence'
                   const enabled = runtime?.enabled ?? layer.enabled
                   const sounding = runtime?.sounding ?? false
                   const control = isTrigger ? (

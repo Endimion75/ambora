@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/music-track-toggles` (branched from Task 005)
+- **Active Branch**: `dev/ambient-sequences` (branched from Task 005-B)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -638,6 +638,33 @@ Remaining limitations:
   - **Manual acceptance & UI polish (2026-12-01)**:
     - Owner confirmed all **8 Task 005-B manual acceptance checks** passed in the isolated `ambora-dev` profile.
     - Follow-up UI enhancement: added a compact active music track indicator in the climate Music tab (`trackPlaybackState.ts`, `TrackList.tsx`, `TrackListItem.tsx`, `ClimateDetail.tsx`) derived directly from existing `useAudioStore` playback state (`activeClimateId`, `activeTrackId`, `isPlaying`). Subtly highlights the active row with the climate accent colour, replaces the Play icon with a 3-bar `ambient-pulse` equalizer while playing and a distinguishable Pause icon while paused, preserves disabled-track appearance, never highlights inactive climates, and clears when no track is active. Verified with Vitest (**45 files, 429 passed**) and `npm run typecheck` (0 errors).
+
+### Task 006 — Sequential Ambient Playback and Clip Reordering (2026-12-01)
+
+- **Scope & attribution (`dev/ambient-sequences`, branched from `c738662`)**:
+  - Addressed backlog items `F06` (sequential ambient playback mode) and `F07` (ambient clip reordering) while preserving all Task 001–005-B security safeguards, the exact 21-key `window.api` preload bridge (`out/preload/index.js` unchanged at `3.61 kB`), existing campaign/preset compatibility, and all deferred backlog items.
+  - Note: Task 005 (Ambience Presets) passed all manual acceptance checks prior to starting Task 006.
+  - Adapted sequential playback from community contribution `elettrico/feature/general-controls-and-mixer` by **Elettrico** (`elettrico@gmail.com`, commit `f8cb1a1`).
+- **Mode comparison & sequence semantics (`ambientScheduling.ts`, `AmbientEngine.ts`, `types.ts`)**:
+  - Compared against existing modes: `loop` repeats one chosen clip continuously; `random` auto-schedules single clips separated by `[minDelaySec, maxDelaySec]` forever (already covering delayed repeating ordered playback when combined with `clipOrder: 'sequential'`); `oneshot` plays one clip per manual trigger. None provides a single-trigger ordered multi-clip pass, so `mode: 'sequence'` is non-redundant.
+  - **Trigger & ordering**: Fires only on explicit trigger (ClimateCard popover, `ActiveSounds`, phone remote trigger pad, or editor Preview/Audition), never auto-starting on climate activation. Respects existing disabled-layer guard (`!live.enabled` remains a no-op, preserving one-shot and preset-disabled semantics). `sequenceClips()` includes every playable clip once per pass according to `clipOrder` (`sequential` = exact list order, `shuffle` = `ShuffleBag` cycle, `random` = Fisher-Yates permutation); selecting `Sequence` in `AmbientLayerRow` defaults `clipOrder` to `'sequential'` (`In order`) while keeping `Pick` configurable when multiple clips exist.
+  - **Delay, repetition & completion**: **0 s inter-clip delay** (next clip starts immediately when the previous clip's `ended` event fires, guaranteeing zero overlap); **single pass per trigger** (no automatic repetition; unplayable/missing clips are skipped so one bad file does not halt the run); **clean completion** (stops after the final clip, clearing `sounding`, `activeClipId`, and sequence progress; while playing, `sounding` and total sequence progress remain continuous across clip boundaries). Retriggering, `stopTriggeredLayer()`, disabling, pausing (`fadeOut`), switching climates, or changing mode/clip set increments `live.run` _before_ stopping sources so synchronous `ended` callbacks and in-flight decodes are immediately invalidated. Editor audition plays the full sequence through `auditionVoice` and honours smooth `stopAudition(fadeSec)` fade-out.
+- **Ambient clip reordering (`reorderItems.ts`, `campaignStore.ts`, `AmbientLayerRow.tsx`, `AmbientLayerList.tsx`, `Soundboard.tsx`, `ClimateDetail.tsx`, `AmbientEngine.ts`)**:
+  - Added `AMBIENT_CLIP_DRAG_TYPE` and shared `isInternalReorderDrag()` covering track, ambient layer, and ambient clip drags so internal drags never trigger external audio file drop zones (`AmbientLayerRow`, `AmbientLayerList`, `Soundboard`, `ClimateDetail`) or parent layer reordering.
+  - Added `<GripVertical>` drag handles to each ambient clip row supporting drag-and-drop and `ArrowUp`/`ArrowDown` keyboard reordering with focus preservation, reusing `reorderItemIds()` and `moveItemId()`.
+  - Added `campaignStore.reorderAmbientClips()` persisting contiguous `0..n-1` clip orders via `saveCampaigns()`, and ensured `cloneLayer()` sorts clips by `order` before re-indexing.
+  - Updated `AmbientEngine`'s `structuralKeyOf()` to key on the order-independent clip set (`id:localFilePath` sorted by `id`) so reordering clips never interrupts currently playing audio; subsequent triggers/schedules pick up the new order automatically.
+- **Ambience presets, remote & export/import compatibility (`exportTypes.ts`, `campaignExport.ts`, `campaignValidation.ts`, `campaignImportExport.ts`, `remoteStateValidation.ts`, `remote/remote.js`, `ActiveSounds.tsx`, `ClimateCard.tsx`)**:
+  - `AmbientLayerPresetSettings` already captures `mode` and `clipOrder`, so presets natively save/load/draft/switch `mode: 'sequence'` alongside `loop`, `random`, and `oneshot` while preserving Default / saved preset / unsaved draft / temporary Live separation.
+  - Clip order remains shared on `climate.ambientLayers` across all presets and reordering clips does not mark a named preset as `Modified`.
+  - Updated persistence validation, `.ambora` export/import (keeping `AMBORA_FILE_VERSION = 5`), main-process export validation, remote state validation, and `remote/remote.js` trigger pads to support `'sequence'` while keeping existing campaigns and presets fully compatible.
+- **Automated verification (Task 006)**:
+  - Added `tests/unit/ambientSequenceAndClipReorder.test.ts` (16 tests covering `sequenceClips`, `isInternalReorderDrag` / reorder helpers, `AmbientEngine` sequence playback/progress/completion/skipping/retrigger/cancellation/pause-resume/disabled guard/audition, non-interrupting clip reordering on live `loop` and `sequence` layers, `applyPresetLayers` mode switching, `reorderAmbientClips` persistence, preset sharing without dirtying drafts, climate duplication, persistence & remote validation, and `.ambora` export/import round-trip).
+  - `npm run test`: **46 files, 445 passed** (+16 new tests over Task 005-B's 429).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 18 touched/new files: **0 errors**, **0 non-CRLF warnings** (**0 total warnings** on 16 files; pre-existing Windows CRLF warnings only on `ambientScheduling.ts`, and `remote/remote.js` ignored by ESLint config).
+  - `npm run build`: **Pass** (`out/main/index.js` `164.04 kB`, `out/preload/index.js` `3.61 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+  - Pending owner manual runtime acceptance in isolated `ambora-dev` profile (Electron not launched during task).
 
 ## Development Lesson 001 - Validate Before Implementing
 

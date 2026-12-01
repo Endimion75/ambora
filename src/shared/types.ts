@@ -55,7 +55,7 @@ export interface Climate {
   ambientPresets?: AmbientPreset[]
 }
 
-export type AmbientMode = 'loop' | 'random' | 'oneshot'
+export type AmbientMode = 'loop' | 'random' | 'oneshot' | 'sequence'
 
 /** How a layer picks its next clip when it has more than one. */
 export type AmbientClipOrder = 'shuffle' | 'random' | 'sequential'

@@ -8,6 +8,7 @@ import { useCampaignStore } from '@/store/campaignStore'
 import { ACCEPTED_AUDIO_EXTENSIONS, AMBIENT_DEFAULTS } from '@/lib/constants'
 import {
   AMBIENT_LAYER_DRAG_TYPE,
+  isInternalReorderDrag,
   moveItemId,
   reorderItemIds,
   type DropPosition,
@@ -153,7 +154,7 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
   }
 
   function handleDragOver(e: React.DragEvent): void {
-    if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+    if (isInternalReorderDrag(e.dataTransfer.types)) return
     e.preventDefault()
     e.dataTransfer.dropEffect = 'copy'
     setIsDragOver(true)
@@ -167,7 +168,7 @@ export function AmbientLayerList({ campaign, climate }: AmbientLayerListProps): 
   }
 
   function handleDrop(e: React.DragEvent): void {
-    if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+    if (isInternalReorderDrag(e.dataTransfer.types)) return
     e.preventDefault()
     setIsDragOver(false)
     void handleDropFiles(Array.from(e.dataTransfer.files))

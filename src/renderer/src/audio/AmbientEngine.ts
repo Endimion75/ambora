@@ -1,6 +1,6 @@
 import { getAudioContext, getAmbientOutputNode, getBusMeterAnalysers } from './audioContext'
 import { localAudioUrl } from '@/lib/localAudioUrl'
-import { AmbientClipSelector, nextDelaySec, sortedClips } from './ambientScheduling'
+import { AmbientClipSelector, nextDelaySec, sequenceClips, sortedClips } from './ambientScheduling'
 import { audioLog, extOf } from './audioLog'
 import { userFacingAudioFailure } from './probeTrack'
 import { useAudioStore } from '@/store/audioStore'
@@ -42,6 +42,12 @@ import { randomPlaybackRate } from './playbackVariation'
 interface Playback {
   source: AudioBufferSourceNode
   gain: GainNode
+}
+
+interface SequenceClip {
+  id: string
+  buffer: AudioBuffer
+  playbackRate: number
 }
 
 interface LiveLayer {
@@ -87,8 +93,16 @@ interface Stack {
 /** Fade applied to an outgoing voice when a retrigger cuts it short. */
 const CHOKE_FADE_SEC = 0.06
 
+/**
+ * Mode + unordered clip identity set (`id:localFilePath`). Reordering clips
+ * leaves the structural key unchanged so live playback is not interrupted;
+ * subsequent triggers/schedules automatically pick up the new order.
+ */
 function structuralKeyOf(layer: AmbientLayer): string {
-  return [layer.mode, ...sortedClips(layer).map((c) => `${c.id}:${c.localFilePath}`)].join('|')
+  const clipSet = [...layer.clips]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((c) => `${c.id}:${c.localFilePath}`)
+  return [layer.mode, ...clipSet].join('|')
 }
 
 function sameRuntime(
@@ -697,7 +711,7 @@ export class AmbientEngine {
     }
   }
 
-  /** Fire a one-shot layer. No-op for a layer that's disabled or has no clips. */
+  /** Fire a one-shot or sequence layer. No-op for a layer that's disabled or has no clips. */
   triggerLayer(layerId: string): void {
     const stack = this.stack
     const live = stack?.layers.get(layerId)
@@ -708,6 +722,11 @@ export class AmbientEngine {
 
     useAudioStore.getState().markAmbientLayerTriggered(layerId)
 
+    if (live.layer.mode === 'sequence') {
+      void this.triggerSequence(stack, live, clips)
+      return
+    }
+
     const clip = clips[live.selector.next(clips, live.layer.clipOrder)]
     const run = live.run
     void this.getBuffer(clip).then((buffer) => {
@@ -717,7 +736,78 @@ export class AmbientEngine {
     })
   }
 
-  /** Stop a currently sounding one-shot layer from the quick climate controls. */
+  /**
+   * Play every playable clip in `clips` once, back-to-back with zero inter-clip
+   * delay and no overlap, then stop cleanly. Retriggering, stopping, disabling,
+   * pausing, switching climates, or changing mode/clip set bumps `live.run` and
+   * cancels any in-flight decode or remaining clips.
+   *
+   * Adapted from Elettrico's `feature/general-controls-and-mixer` implementation.
+   */
+  private async triggerSequence(
+    stack: Stack,
+    live: LiveLayer,
+    clips: readonly AmbientClip[],
+  ): Promise<void> {
+    const run = ++live.run
+    this.chokeLayer(live)
+
+    const ordered = sequenceClips(clips, live.layer.clipOrder, live.selector)
+    const decoded = await Promise.all(
+      ordered.map(async (clip): Promise<SequenceClip | null> => {
+        const buffer = await this.getBuffer(clip)
+        if (!buffer) return null
+        return {
+          id: clip.id,
+          buffer,
+          playbackRate: randomPlaybackRate(live.layer.pitchVariation),
+        }
+      }),
+    )
+    const playable = decoded.filter((clip): clip is SequenceClip => clip !== null)
+    if (
+      playable.length === 0 ||
+      run !== live.run ||
+      stack.disposed ||
+      !stack.running ||
+      !live.enabled
+    ) {
+      return
+    }
+
+    const durationMs =
+      playable.reduce(
+        (total, clip) =>
+          Number.isFinite(clip.buffer.duration) && clip.buffer.duration > 0
+            ? total + clip.buffer.duration / clip.playbackRate
+            : total,
+        0,
+      ) * 1000
+    if (durationMs > 0) {
+      useAudioStore.getState().setAmbientLayerProgress(live.layer.id, Date.now(), durationMs)
+    } else {
+      useAudioStore.getState().setAmbientLayerProgress(live.layer.id, undefined, undefined)
+    }
+
+    const playNext = (index: number): void => {
+      if (
+        index >= playable.length ||
+        run !== live.run ||
+        stack.disposed ||
+        !stack.running ||
+        !live.enabled
+      ) {
+        return
+      }
+      const clip = playable[index]
+      this.playClip(live, clip.id, clip.buffer, false, clip.playbackRate, false, () =>
+        playNext(index + 1),
+      )
+    }
+    playNext(0)
+  }
+
+  /** Stop a currently sounding one-shot or sequence layer from the quick climate controls. */
   stopTriggeredLayer(layerId: string): void {
     const live = this.stack?.layers.get(layerId)
     if (!live) return
@@ -727,9 +817,10 @@ export class AmbientEngine {
   // ── Editor audition ──────────────────────────────────────────────────────
 
   /**
-   * Play one clip from `layer` at its configured volume, independently of
-   * whatever scene is live, so the GM can audition while editing. Loop layers
-   * audition as a single pass — stoppable via {@link stopAudition}.
+   * Play one clip from `layer` at its configured volume (or every playable clip
+   * in order for a `sequence` layer), independently of whatever scene is live,
+   * so the GM can audition while editing. Loop layers audition as a single pass
+   * — stoppable via {@link stopAudition}.
    */
   async auditionLayer(layer: AmbientLayer): Promise<void> {
     this.stopAudition()
@@ -744,6 +835,19 @@ export class AmbientEngine {
     useAudioStore.getState().setAuditioningLayerId(layer.id)
 
     try {
+      if (layer.mode === 'sequence') {
+        const ordered = sequenceClips(clips, layer.clipOrder, new AmbientClipSelector())
+        const buffers = await Promise.all(ordered.map((clip) => this.getBuffer(clip)))
+        if (run !== this.auditionRun) return
+        const playable = buffers.filter((buffer): buffer is AudioBuffer => buffer !== null)
+        if (playable.length === 0) {
+          useAudioStore.getState().setAuditioningLayerId(null)
+          return
+        }
+        this.playAuditionSequence(layer, playable, 0, run)
+        return
+      }
+
       const clip = clips[Math.floor(Math.random() * clips.length)]
       const buffer = await this.getBuffer(clip)
       if (run !== this.auditionRun) return
@@ -781,6 +885,38 @@ export class AmbientEngine {
       }
       throw error
     }
+  }
+
+  private playAuditionSequence(
+    layer: AmbientLayer,
+    buffers: readonly AudioBuffer[],
+    index: number,
+    run: number,
+  ): void {
+    if (run !== this.auditionRun || index >= buffers.length) {
+      if (run === this.auditionRun) useAudioStore.getState().setAuditioningLayerId(null)
+      return
+    }
+    const ctx = this.ensureGraph()
+    const gain = ctx.createGain()
+    gain.gain.value = layer.volume / 100
+    gain.connect(this.auditionGain!)
+
+    const source = ctx.createBufferSource()
+    source.buffer = buffers[index]
+    source.playbackRate.value = randomPlaybackRate(layer.pitchVariation)
+    source.connect(gain)
+    source.addEventListener('ended', () => {
+      gain.disconnect()
+      source.disconnect()
+      if (this.auditionVoice?.source === source) {
+        this.auditionVoice = null
+      }
+      this.playAuditionSequence(layer, buffers, index + 1, run)
+    })
+
+    this.auditionVoice = { source, gain }
+    source.start()
   }
 
   /**
@@ -835,6 +971,7 @@ export class AmbientEngine {
         this.scheduleNext(stack, live)
         break
       case 'oneshot':
+      case 'sequence':
         // Fires only when the GM triggers it.
         break
     }
@@ -916,7 +1053,15 @@ export class AmbientEngine {
    * One layer is one sound source — overlapping a layer with itself turns
    * "a raven" into a flock and makes level control meaningless.
    */
-  private playClip(live: LiveLayer, clipId: string, buffer: AudioBuffer, loop: boolean): Playback {
+  private playClip(
+    live: LiveLayer,
+    clipId: string,
+    buffer: AudioBuffer,
+    loop: boolean,
+    playbackRate = randomPlaybackRate(live.layer.pitchVariation),
+    publishProgress = true,
+    onEnded?: () => void,
+  ): Playback {
     if (live.sources.size > 0) this.chokeLayer(live)
 
     const ctx = this.ctx!
@@ -927,7 +1072,6 @@ export class AmbientEngine {
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.loop = loop
-    const playbackRate = randomPlaybackRate(live.layer.pitchVariation)
     source.playbackRate.value = playbackRate
     source.connect(gain)
 
@@ -938,6 +1082,7 @@ export class AmbientEngine {
       live.sources.delete(playback)
       source.disconnect()
       gain.disconnect()
+      onEnded?.()
       if (live.sources.size === 0) this.setSounding(live, false)
     })
 
@@ -945,14 +1090,16 @@ export class AmbientEngine {
     this.setSounding(live, true)
     const audioStore = useAudioStore.getState()
     audioStore.setAmbientLayerActiveClip(live.layer.id, clipId)
-    if (!loop && Number.isFinite(buffer.duration) && buffer.duration > 0) {
-      audioStore.setAmbientLayerProgress(
-        live.layer.id,
-        Date.now(),
-        (buffer.duration / playbackRate) * 1000,
-      )
-    } else {
-      audioStore.setAmbientLayerProgress(live.layer.id, undefined, undefined)
+    if (publishProgress) {
+      if (!loop && Number.isFinite(buffer.duration) && buffer.duration > 0) {
+        audioStore.setAmbientLayerProgress(
+          live.layer.id,
+          Date.now(),
+          (buffer.duration / playbackRate) * 1000,
+        )
+      } else {
+        audioStore.setAmbientLayerProgress(live.layer.id, undefined, undefined)
+      }
     }
     return playback
   }
@@ -981,6 +1128,7 @@ export class AmbientEngine {
         fadeSec * 1000 + 20,
       )
     }
+    if (live.sources.size === 0) this.setSounding(live, false)
   }
 
   /** Publishes "this layer has audio playing right now" for the UI indicators. */
@@ -995,6 +1143,10 @@ export class AmbientEngine {
   }
 
   private stopLayerSources(live: LiveLayer): void {
+    // Invalidate the current run BEFORE stopping sources so any synchronous
+    // `ended` listener (such as a sequence advancing to its next clip) sees
+    // the cancellation immediately, and anything mid-decode is discarded.
+    live.run++
     for (const { source, gain } of [...live.sources]) {
       try {
         source.stop()
@@ -1007,10 +1159,6 @@ export class AmbientEngine {
     live.sources.clear()
     live.loopStarting = false
     live.firing = false
-    // Anything mid-decode for this layer is now stale. Without this, a slow
-    // decode that resolves after a re-arm finds every guard satisfied — sources
-    // empty, loopStarting cleared — and starts the clip we just moved off.
-    live.run++
     this.setSounding(live, false)
   }
 

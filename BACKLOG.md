@@ -14,13 +14,13 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                             |
-| --- | ---------------------------------------------------------- | -------- | -------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (pending manual sign-off)   |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (pending manual sign-off) |
-| F06 | Sequential ambient playback mode                           | High     | Planned - Task 006                                 |
-| F07 | Ambient clip reordering                                    | High     | Planned - Task 006                                 |
-| F04 | Portable campaign backup including audio assets            | High     | Planned - Task 007                                 |
+| ID  | Feature                                                    | Priority | Status                                              |
+| --- | ---------------------------------------------------------- | -------- | --------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)   |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed) |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (pending manual sign-off)    |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (pending manual sign-off)    |
+| F04 | Portable campaign backup including audio assets            | High     | Planned - Task 007                                  |
 
 ## Deferred functionality
 
@@ -69,8 +69,14 @@ effects play, with configurable attenuation and fade duration.
 
 ### F06/F07 - Sequential ambient playback
 
-Support ordered clip playback in addition to existing loop,
-random and one-shot modes. Allow clip reordering.
+Implemented in Task 006 (`dev/ambient-sequences`, adapted from Elettrico's
+`elettrico/feature/general-controls-and-mixer`): `sequence` mode plays every
+playable clip in the layer once, back-to-back with zero delay and no overlap
+when explicitly triggered (defaulting to `In order` list order, with `Shuffle`
+and `Random` pick options preserved), then stops cleanly on completion.
+Delayed repeating ordered playback remains handled by `Random` mode with
+`Pick: In order`. Ambient clip rows support drag-and-drop and keyboard
+reordering, persisted across sessions and shared across ambience presets.
 
 ### F13 - YouTube metering
 

@@ -811,7 +811,7 @@
     var activeLayerCount = 0
     var controllableLayerCount = 0
     for (var i = 0; i < layers.length; i++) {
-      if (layers[i].mode === 'oneshot') continue
+      if (layers[i].mode === 'oneshot' || layers[i].mode === 'sequence') continue
       controllableLayerCount++
       if (layerRuntime(layers[i]).enabled) activeLayerCount++
     }
@@ -944,7 +944,7 @@
 
     for (var i = 0; i < layers.length; i++) {
       var layer = layers[i]
-      if (layer.mode === 'oneshot') {
+      if (layer.mode === 'oneshot' || layer.mode === 'sequence') {
         shotsHtml +=
           '<button class="ambient-shot" data-layer-id="' +
           escapeAttr(layer.id) +
@@ -999,7 +999,7 @@
       var layer = layers[i]
       var runtime = layerRuntime(layer)
 
-      if (layer.mode === 'oneshot') {
+      if (layer.mode === 'oneshot' || layer.mode === 'sequence') {
         var pad = dom.ambientShots.querySelector('[data-layer-id="' + layer.id + '"]')
         if (pad) {
           pad.setAttribute('data-enabled', runtime.enabled ? 'true' : 'false')

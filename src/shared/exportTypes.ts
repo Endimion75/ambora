@@ -1,3 +1,5 @@
+import type { AmbientClipOrder, AmbientMode } from './types'
+
 /** v5 preserves the optional author-defined climate code used by the phone remote. */
 export const AMBORA_FILE_VERSION = 5
 
@@ -29,11 +31,11 @@ export interface ExportedAmbientClip {
 
 export interface ExportedAmbientLayer {
   name: string
-  mode: 'loop' | 'random' | 'oneshot'
+  mode: AmbientMode
   enabled: boolean
   volume: number
   pitchVariation?: number
-  clipOrder: 'shuffle' | 'random' | 'sequential'
+  clipOrder: AmbientClipOrder
   minDelaySec: number
   maxDelaySec: number
   order: number
@@ -44,11 +46,11 @@ export interface ExportedAmbientPresetLayer {
   layerIndex: number
   enabled: boolean
   volume: number
-  mode: 'loop' | 'random' | 'oneshot'
+  mode: AmbientMode
   minDelaySec: number
   maxDelaySec: number
   pitchVariation?: number
-  clipOrder: 'shuffle' | 'random' | 'sequential'
+  clipOrder: AmbientClipOrder
 }
 
 export interface ExportedAmbientPreset {

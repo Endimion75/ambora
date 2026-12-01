@@ -1,4 +1,5 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
+import type { AmbientClipOrder, AmbientMode } from '../shared/types'
 import { AMBORA_FILE_VERSION } from '../shared/exportTypes'
 import { isReservedPresetName, normalizePresetNameKey } from '../shared/ambientPresets'
 import {
@@ -193,10 +194,7 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
         if (!isBoundedString(layer.name, CAMPAIGN_LIMITS.maxNameLength)) {
           return `Export payload climate[${ci}].ambientLayers[${li}].name is invalid`
         }
-        if (
-          typeof layer.mode !== 'string' ||
-          !VALID_AMBIENT_MODES.has(layer.mode as 'loop' | 'random' | 'oneshot')
-        ) {
+        if (typeof layer.mode !== 'string' || !VALID_AMBIENT_MODES.has(layer.mode as AmbientMode)) {
           return `Export payload climate[${ci}].ambientLayers[${li}].mode is invalid`
         }
         if (typeof layer.enabled !== 'boolean') {
@@ -210,7 +208,7 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
         }
         if (
           typeof layer.clipOrder !== 'string' ||
-          !VALID_AMBIENT_CLIP_ORDERS.has(layer.clipOrder as 'shuffle' | 'random' | 'sequential')
+          !VALID_AMBIENT_CLIP_ORDERS.has(layer.clipOrder as AmbientClipOrder)
         ) {
           return `Export payload climate[${ci}].ambientLayers[${li}].clipOrder is invalid`
         }
@@ -303,7 +301,7 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
           }
           if (
             typeof entry.mode !== 'string' ||
-            !VALID_AMBIENT_MODES.has(entry.mode as 'loop' | 'random' | 'oneshot')
+            !VALID_AMBIENT_MODES.has(entry.mode as AmbientMode)
           ) {
             return `Export payload ambient preset layer[${pli}].mode is invalid`
           }
@@ -315,7 +313,7 @@ function validateExportedCampaignStructure(campaign: Record<string, unknown>): s
           }
           if (
             typeof entry.clipOrder !== 'string' ||
-            !VALID_AMBIENT_CLIP_ORDERS.has(entry.clipOrder as 'shuffle' | 'random' | 'sequential')
+            !VALID_AMBIENT_CLIP_ORDERS.has(entry.clipOrder as AmbientClipOrder)
           ) {
             return `Export payload ambient preset layer[${pli}].clipOrder is invalid`
           }

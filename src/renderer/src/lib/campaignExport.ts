@@ -473,7 +473,10 @@ export function deserializeCampaignFromImport(
           ambientLayers.push({
             id: crypto.randomUUID(),
             name: typeof l.name === 'string' ? l.name : 'Untitled Layer',
-            mode: l.mode === 'random' || l.mode === 'oneshot' ? l.mode : 'loop',
+            mode:
+              l.mode === 'random' || l.mode === 'oneshot' || l.mode === 'sequence'
+                ? l.mode
+                : 'loop',
             enabled: typeof l.enabled === 'boolean' ? l.enabled : true,
             volume: clampVolume(l.volume, AMBIENT_DEFAULTS.volume),
             pitchVariation: clampPitchVariation(optionalFiniteNumber(l.pitchVariation)),
@@ -575,7 +578,8 @@ export function deserializeCampaignFromImport(
                 mode:
                   rawEntry.mode === 'loop' ||
                   rawEntry.mode === 'random' ||
-                  rawEntry.mode === 'oneshot'
+                  rawEntry.mode === 'oneshot' ||
+                  rawEntry.mode === 'sequence'
                     ? rawEntry.mode
                     : targetLayer.mode,
                 minDelaySec,

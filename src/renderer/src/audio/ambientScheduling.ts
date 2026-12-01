@@ -96,3 +96,32 @@ export class AmbientClipSelector {
     return idx
   }
 }
+
+/**
+ * Builds the clip list for a single pass of a `sequence` ambient layer.
+ * Every clip in the layer appears once per pass:
+ * - `sequential`: plays strictly in list order (`clip.order`).
+ * - `shuffle`: uses `selector`'s ShuffleBag so every clip plays once in a
+ *   shuffled order without immediately repeating the previous run's closing
+ *   clip when possible.
+ * - `random`: plays every clip once in a fresh Fisher-Yates permutation.
+ *
+ * Adapted from Elettrico's `feature/general-controls-and-mixer` implementation.
+ */
+export function sequenceClips(
+  clips: readonly AmbientClip[],
+  clipOrder: AmbientClipOrder,
+  selector: AmbientClipSelector,
+  rng: () => number = Math.random,
+): AmbientClip[] {
+  if (clips.length <= 1 || clipOrder === 'sequential') return [...clips]
+  if (clipOrder === 'shuffle') {
+    return Array.from({ length: clips.length }, () => clips[selector.next(clips, 'shuffle')])
+  }
+  const randomized = [...clips]
+  for (let i = randomized.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1))
+    ;[randomized[i], randomized[j]] = [randomized[j], randomized[i]]
+  }
+  return randomized
+}

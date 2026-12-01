@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ChevronDown,
@@ -29,7 +29,13 @@ import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import { useInlineEdit } from '@/hooks/useInlineEdit'
 import { ACCEPTED_AUDIO, AMBIENT_DEFAULTS } from '@/lib/constants'
 import { parseDelaySec } from '@/lib/parseDelaySec'
-import { AMBIENT_LAYER_DRAG_TYPE, type DropPosition } from '@/lib/reorderItems'
+import {
+  AMBIENT_CLIP_DRAG_TYPE,
+  isInternalReorderDrag,
+  moveItemId,
+  reorderItemIds,
+  type DropPosition,
+} from '@/lib/reorderItems'
 import { cn, formatDuration } from '@/lib/utils'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
 import type {
@@ -46,6 +52,7 @@ const MODES: { value: AmbientMode; label: string }[] = [
   { value: 'loop', label: 'Loop' },
   { value: 'random', label: 'Random' },
   { value: 'oneshot', label: 'One-shot' },
+  { value: 'sequence', label: 'Sequence' },
 ]
 
 const CLIP_ORDERS: { value: AmbientClipOrder; label: string; hint: string }[] = [
@@ -62,6 +69,8 @@ function modeSummary(layer: AmbientLayer): string {
       return `Random ${String(layer.minDelaySec)}–${String(layer.maxDelaySec)}s`
     case 'oneshot':
       return 'One-shot'
+    case 'sequence':
+      return 'Sequence'
   }
 }
 
@@ -105,8 +114,13 @@ export function AmbientLayerRow({
   onMoveUp,
   onMoveDown,
 }: AmbientLayerRowProps): React.JSX.Element {
-  const { updateAmbientLayer, deleteAmbientLayer, addAmbientClips, removeAmbientClip } =
-    useCampaignStore()
+  const {
+    updateAmbientLayer,
+    deleteAmbientLayer,
+    addAmbientClips,
+    removeAmbientClip,
+    reorderAmbientClips,
+  } = useCampaignStore()
   const copyAmbientLayer = useCampaignStore((s) => s.copyAmbientLayer)
   const auditioningLayerId = useAudioStore((s) => s.auditioningLayerId)
   const activeClimateId = useAudioStore((s) => s.activeClimateId)
@@ -116,9 +130,19 @@ export function AmbientLayerRow({
 
   const [expanded, setExpanded] = useState(false)
   const [isDragOver, setIsDragOver] = useState(false)
+  const [draggedClipId, setDraggedClipId] = useState<string | null>(null)
+  const [clipDropTarget, setClipDropTarget] = useState<{
+    clipId: string
+    position: DropPosition
+  } | null>(null)
   const [delayDrafts, setDelayDrafts] = useState<Partial<Record<DelayField, string>>>({})
   const [focusedDelay, setFocusedDelay] = useState<DelayField | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const pendingClipFocusRef = useRef<{
+    clipId: string
+    orderFingerprint: string
+  } | null>(null)
+  const clipGripRefs = useRef(new Map<string, HTMLButtonElement>())
 
   const isAuditioning = auditioningLayerId === layer.id
   // The editor authors defaults; when this climate happens to be the live one,
@@ -135,7 +159,43 @@ export function AmbientLayerRow({
   const configuredVolume = layer.volume
   const liveEnabled = runtime?.enabled ?? layer.enabled
   const clips = [...layer.clips].sort((a, b) => a.order - b.order)
+  const clipOrderFingerprint = clips.map((clip) => clip.id).join(',')
   const brokenClips = clips.filter((c) => unplayable[c.id])
+
+  useLayoutEffect(() => {
+    const pendingClipFocus = pendingClipFocusRef.current
+    if (!pendingClipFocus) return
+    if (clipOrderFingerprint !== pendingClipFocus.orderFingerprint) return
+    clipGripRefs.current.get(pendingClipFocus.clipId)?.focus({ preventScroll: true })
+    pendingClipFocusRef.current = null
+  }, [clipOrderFingerprint])
+
+  function clearClipDragState(): void {
+    setDraggedClipId(null)
+    setClipDropTarget(null)
+  }
+
+  function handleClipReorderDrop(targetClipId: string, position: DropPosition): void {
+    if (!draggedClipId) {
+      clearClipDragState()
+      return
+    }
+    const currentIds = clips.map((clip) => clip.id)
+    const reorderedIds = reorderItemIds(currentIds, draggedClipId, targetClipId, position)
+    clearClipDragState()
+    if (reorderedIds.some((id, index) => id !== currentIds[index])) {
+      reorderAmbientClips(campaignId, climateId, layer.id, reorderedIds)
+    }
+  }
+
+  function handleClipKeyboardMove(clipId: string, offset: -1 | 1): void {
+    const currentIds = clips.map((clip) => clip.id)
+    const reorderedIds = moveItemId(currentIds, clipId, offset)
+    if (reorderedIds.some((id, index) => id !== currentIds[index])) {
+      pendingClipFocusRef.current = { clipId, orderFingerprint: reorderedIds.join(',') }
+      reorderAmbientClips(campaignId, climateId, layer.id, reorderedIds)
+    }
+  }
 
   const {
     isEditing: nameIsEditing,
@@ -193,7 +253,7 @@ export function AmbientLayerRow({
   }
 
   function handleDrop(e: React.DragEvent): void {
-    if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+    if (isInternalReorderDrag(e.dataTransfer.types)) return
     e.preventDefault()
     e.stopPropagation()
     setIsDragOver(false)
@@ -490,7 +550,13 @@ export function AmbientLayerRow({
                   <button
                     key={mode.value}
                     type="button"
-                    onClick={() => onUpdateLayerSettings({ mode: mode.value })}
+                    onClick={() =>
+                      onUpdateLayerSettings(
+                        mode.value === 'sequence' && layer.mode !== 'sequence'
+                          ? { mode: 'sequence', clipOrder: 'sequential' }
+                          : { mode: mode.value },
+                      )
+                    }
                     className={cn(
                       'rounded px-2 py-1 text-[12px] transition-colors',
                       layer.mode === mode.value
@@ -512,6 +578,13 @@ export function AmbientLayerRow({
                   seconds, measured after the clip ends
                 </span>
               </div>
+            )}
+            {layer.mode === 'sequence' && (
+              <span className="text-[11px] text-text-tertiary">
+                {layer.clipOrder === 'sequential'
+                  ? 'Plays each clip once in order when triggered'
+                  : 'Plays each clip once when triggered'}
+              </span>
             )}
             <label className="flex min-w-[220px] items-center gap-3">
               <span className="shrink-0 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
@@ -571,7 +644,7 @@ export function AmbientLayerRow({
 
             <div
               onDragOver={(e) => {
-                if (e.dataTransfer.types.includes(AMBIENT_LAYER_DRAG_TYPE)) return
+                if (isInternalReorderDrag(e.dataTransfer.types)) return
                 e.preventDefault()
                 e.stopPropagation()
                 e.dataTransfer.dropEffect = 'copy'
@@ -591,14 +664,102 @@ export function AmbientLayerRow({
                   Drop audio files here to add clips
                 </p>
               ) : (
-                <div className="flex flex-col gap-0.5">
+                <div
+                  className="flex flex-col gap-0.5"
+                  onDragLeave={(event) => {
+                    if (!event.dataTransfer.types.includes(AMBIENT_CLIP_DRAG_TYPE)) return
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setClipDropTarget(null)
+                    }
+                  }}
+                >
                   {clips.map((clip) => {
                     const diagnostic = unplayable[clip.id]
+                    const isClipDragging = draggedClipId === clip.id
+                    const clipDropPosition =
+                      clipDropTarget?.clipId === clip.id ? clipDropTarget.position : null
                     return (
                       <div
                         key={clip.id}
-                        className="group flex h-8 min-w-0 items-center gap-2 rounded px-2 hover:bg-surface-2"
+                        data-ambient-clip-row
+                        onDragOver={(event) => {
+                          if (
+                            !draggedClipId ||
+                            !event.dataTransfer.types.includes(AMBIENT_CLIP_DRAG_TYPE)
+                          ) {
+                            return
+                          }
+                          event.preventDefault()
+                          event.stopPropagation()
+                          event.dataTransfer.dropEffect = 'move'
+                          const bounds = event.currentTarget.getBoundingClientRect()
+                          const position: DropPosition =
+                            event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after'
+                          setClipDropTarget({ clipId: clip.id, position })
+                        }}
+                        onDrop={(event) => {
+                          if (
+                            !draggedClipId ||
+                            !event.dataTransfer.types.includes(AMBIENT_CLIP_DRAG_TYPE)
+                          ) {
+                            return
+                          }
+                          event.preventDefault()
+                          event.stopPropagation()
+                          const bounds = event.currentTarget.getBoundingClientRect()
+                          const position: DropPosition =
+                            event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after'
+                          handleClipReorderDrop(clip.id, position)
+                        }}
+                        className={cn(
+                          'group flex h-8 min-w-0 items-center gap-2 rounded px-2 hover:bg-surface-2',
+                          isClipDragging && 'opacity-40',
+                        )}
+                        style={{
+                          boxShadow:
+                            clipDropPosition === 'before'
+                              ? 'inset 0 2px 0 var(--color-accent)'
+                              : clipDropPosition === 'after'
+                                ? 'inset 0 -2px 0 var(--color-accent)'
+                                : undefined,
+                        }}
                       >
+                        <button
+                          ref={(element) => {
+                            if (element) clipGripRefs.current.set(clip.id, element)
+                            else clipGripRefs.current.delete(clip.id)
+                          }}
+                          type="button"
+                          draggable
+                          onDragStart={(event) => {
+                            event.stopPropagation()
+                            event.dataTransfer.effectAllowed = 'move'
+                            event.dataTransfer.setData(AMBIENT_CLIP_DRAG_TYPE, clip.id)
+                            const row = event.currentTarget.closest('[data-ambient-clip-row]')
+                            if (row) {
+                              event.dataTransfer.setDragImage(
+                                row,
+                                20,
+                                row.getBoundingClientRect().height / 2,
+                              )
+                            }
+                            setDraggedClipId(clip.id)
+                          }}
+                          onDragEnd={clearClipDragState}
+                          onKeyDown={(event) => {
+                            if (event.key === 'ArrowUp') {
+                              event.preventDefault()
+                              handleClipKeyboardMove(clip.id, -1)
+                            } else if (event.key === 'ArrowDown') {
+                              event.preventDefault()
+                              handleClipKeyboardMove(clip.id, 1)
+                            }
+                          }}
+                          className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-text-tertiary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
+                          aria-label={`Reorder ${clip.title}. Use up and down arrow keys to move it.`}
+                        >
+                          <GripVertical className="size-3.5" />
+                        </button>
                         <Waves className="size-3.5 shrink-0 text-text-tertiary" />
                         <span className="min-w-0 flex-1 truncate text-[12px] text-text-secondary">
                           {clip.title}

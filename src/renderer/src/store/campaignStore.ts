@@ -107,6 +107,12 @@ interface CampaignStore {
     layerId: string,
     clipId: string,
   ) => void
+  reorderAmbientClips: (
+    campaignId: string,
+    climateId: string,
+    layerId: string,
+    clipIds: string[],
+  ) => void
   copyAmbientLayer: (
     campaignId: string,
     fromClimateId: string,
@@ -168,7 +174,9 @@ function cloneLayer(layer: AmbientLayer, order: number): AmbientLayer {
     ...layer,
     id: crypto.randomUUID(),
     order,
-    clips: layer.clips.map((clip, i) => ({ ...clip, id: crypto.randomUUID(), order: i })),
+    clips: [...layer.clips]
+      .sort((a, b) => a.order - b.order)
+      .map((clip, i) => ({ ...clip, id: crypto.randomUUID(), order: i })),
   }
 }
 
@@ -781,6 +789,31 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
         ...layer,
         clips: layer.clips.filter((c) => c.id !== clipId).map((c, i) => ({ ...c, order: i })),
       })),
+    )
+    set({ campaigns })
+    persist(campaigns)
+  },
+
+  reorderAmbientClips: (campaignId, climateId, layerId, clipIds) => {
+    const campaigns = mapClimate(get().campaigns, campaignId, climateId, (cl) =>
+      mapLayer(cl, layerId, (layer) => {
+        const byId = new Map(layer.clips.map((c) => [c.id, c]))
+        const reordered = clipIds
+          .map((id, i) => {
+            const clip = byId.get(id)
+            return clip ? { ...clip, order: i } : null
+          })
+          .filter((c): c is AmbientClip => c !== null)
+        if (reordered.length !== layer.clips.length) {
+          const seen = new Set(reordered.map((c) => c.id))
+          for (const clip of [...layer.clips].sort((a, b) => a.order - b.order)) {
+            if (!seen.has(clip.id)) {
+              reordered.push({ ...clip, order: reordered.length })
+            }
+          }
+        }
+        return { ...layer, clips: reordered }
+      }),
     )
     set({ campaigns })
     persist(campaigns)
