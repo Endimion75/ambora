@@ -14,10 +14,14 @@ const {
   mockProtocol,
   mockStartServer,
   mockShellOpenExternal,
+  mockShellShowItemInFolder,
+  mockDialogShowOpenDialog,
   mockSetMainWindow,
   mockInitAutoUpdate,
   mockShowErrorBox,
   mockFlushSave,
+  mockCollectCampaignMedia,
+  mockPrepareCustomCollectDestination,
 } = vi.hoisted(() => {
   const events: string[] = []
   const pathStore = new Map<string, string>()
@@ -78,6 +82,10 @@ const {
   })
 
   const mockShellOpenExternal = vi.fn()
+  const mockShellShowItemInFolder = vi.fn()
+  const mockDialogShowOpenDialog = vi.fn()
+  const mockCollectCampaignMedia = vi.fn()
+  const mockPrepareCustomCollectDestination = vi.fn()
   const mockSetMainWindow = vi.fn(() => {
     events.push('setMainWindow')
   })
@@ -94,17 +102,24 @@ const {
     mockProtocol,
     mockStartServer,
     mockShellOpenExternal,
+    mockShellShowItemInFolder,
+    mockDialogShowOpenDialog,
     mockSetMainWindow,
     mockInitAutoUpdate,
     mockShowErrorBox,
     mockFlushSave,
+    mockCollectCampaignMedia,
+    mockPrepareCustomCollectDestination,
   }
 })
 
 vi.mock('electron', () => ({
   app: mockApp,
   protocol: mockProtocol,
-  shell: { openExternal: mockShellOpenExternal },
+  shell: {
+    openExternal: mockShellOpenExternal,
+    showItemInFolder: mockShellShowItemInFolder,
+  },
   BrowserWindow: class {
     webContents = {
       setWindowOpenHandler: vi.fn(() => {
@@ -115,7 +130,12 @@ vi.mock('electron', () => ({
       }),
       send: vi.fn(),
       isDestroyed: vi.fn(() => false),
-      mainFrame: { isDestroyed: vi.fn(() => false) },
+      mainFrame: {
+        isDestroyed: vi.fn(() => false),
+        detached: false,
+        origin: 'http://localhost:3100',
+        url: 'http://localhost:3100/desktop/',
+      },
     }
     constructor(options: Record<string, unknown>) {
       events.push('BrowserWindow:new')
@@ -137,7 +157,11 @@ vi.mock('electron', () => ({
     }),
   },
   net: { fetch: vi.fn() },
-  dialog: { showErrorBox: mockShowErrorBox, showSaveDialog: vi.fn(), showOpenDialog: vi.fn() },
+  dialog: {
+    showErrorBox: mockShowErrorBox,
+    showSaveDialog: vi.fn(),
+    showOpenDialog: mockDialogShowOpenDialog,
+  },
   desktopCapturer: { getSources: vi.fn() },
   session: {
     defaultSession: {
@@ -194,7 +218,9 @@ vi.mock('../../src/main/audioProbe', () => ({
 }))
 
 vi.mock('../../src/main/collectCampaignMedia', () => ({
-  collectCampaignMedia: vi.fn(),
+  collectCampaignMedia: mockCollectCampaignMedia,
+  getDefaultCollectMediaDestination: vi.fn((id: string) => `/mock/managed/${id}/media`),
+  prepareCustomCollectDestination: mockPrepareCustomCollectDestination,
   validateCollectRequestId: vi.fn((id: unknown) => (typeof id === 'string' && id ? id : null)),
   DEFAULT_FS_OPS: {},
   isSafeManagedSegment: vi.fn(() => true),
@@ -364,7 +390,7 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     expect(loadUrlIdx).toBeGreaterThan(redirectIdx)
     expect(loadUrlIdx).toBeGreaterThan(setMainWinIdx)
 
-    // Verify all 14 main IPC channels are registered and guarded against
+    // Verify all main IPC channels are registered and guarded against
     // unauthorized senders, and that initAutoUpdate receives the IPC guard.
     const expectedHandles = [
       'data:get-campaigns',
@@ -373,6 +399,9 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'audio:register-path',
       'audio:get-lufs',
       'audio:probe-file',
+      'audio:show-in-folder',
+      'audio:pick-files',
+      'audio:pick-folder',
       'app:get-version',
       'campaign:export',
       'campaign:import',
@@ -382,12 +411,15 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'campaign:discard-restored-archive',
       'campaign:pick-folder',
       'campaign:check-audio-paths',
+      'campaign:get-collect-destination',
+      'campaign:pick-collect-destination',
       'campaign:collect-media',
       'youtube:get-title',
     ]
     const expectedOns = ['remote:state-update', 'remote:full-state', 'audio:cancel-lufs']
     expect([...ipcHandleMap.keys()].sort()).toEqual(expectedHandles.sort())
     expect([...ipcOnMap.keys()].sort()).toEqual(expectedOns.sort())
+    expect(mockShellShowItemInFolder).not.toHaveBeenCalled()
 
     const untrustedEvent = { sender: {}, senderFrame: null }
     for (const channel of expectedHandles) {
@@ -405,5 +437,86 @@ describe('main entry bootstrap order and fail-closed startup', () => {
       'Failed to save campaigns',
       expect.stringContaining('ENOSPC'),
     )
+  })
+
+  it('binds custom Collect Media destinations to native picker tokens and rejects unrestricted renderer paths or replayed tokens', async () => {
+    mockApp.whenReady.mockImplementationOnce(() => {
+      events.push('whenReady')
+      return Promise.resolve()
+    })
+
+    await import('../../src/main/index')
+    await new Promise<void>((resolveTick) => setImmediate(resolveTick))
+
+    const mainWinInstance = mockSetMainWindow.mock.calls[0]?.[0] as {
+      webContents: { mainFrame: unknown }
+    }
+    const trustedEvent = {
+      sender: mainWinInstance.webContents,
+      senderFrame: mainWinInstance.webContents.mainFrame,
+    }
+
+    const pickHandler = ipcHandleMap.get('campaign:pick-collect-destination')!
+    const collectHandler = ipcHandleMap.get('campaign:collect-media')!
+    const fakeCampaign = { id: 'camp-1', name: 'Strahd', climates: [] }
+
+    // 1. Native picker cancellation returns null without authorizing anything
+    mockDialogShowOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    await expect(pickHandler(trustedEvent, 'camp-1', 'Strahd')).resolves.toBeNull()
+    expect(mockPrepareCustomCollectDestination).not.toHaveBeenCalled()
+
+    // 2. Arbitrary renderer-supplied destinationPath or forged token is rejected
+    expect(() =>
+      collectHandler(trustedEvent, fakeCampaign, 'req-1', {
+        destinationPath: 'C:\\Windows\\System32',
+      }),
+    ).toThrow(/Invalid collect-media options/)
+    expect(() =>
+      collectHandler(trustedEvent, fakeCampaign, 'req-2', {
+        destinationToken: 'forged-token',
+      }),
+    ).toThrow(/Collect destination expired/)
+    expect(mockCollectCampaignMedia).not.toHaveBeenCalled()
+
+    // 3. Picker selection mints a single-use token forwarded to collectCampaignMedia
+    const authorizedRecord = {
+      campaignId: 'camp-1',
+      parentDir: 'E:\\Backups',
+      parentRealPath: 'E:\\Backups',
+      baseDirName: 'Strahd - Media',
+      plannedDirPath: 'E:\\Backups\\Strahd - Media',
+    }
+    mockDialogShowOpenDialog.mockResolvedValueOnce({
+      canceled: false,
+      filePaths: ['E:\\Backups'],
+    })
+    mockPrepareCustomCollectDestination.mockResolvedValueOnce(authorizedRecord)
+
+    const picked = (await pickHandler(trustedEvent, 'camp-1', 'Strahd')) as {
+      destinationToken: string
+      parentDir: string
+      destinationPath: string
+    }
+    expect(picked.parentDir).toBe('E:\\Backups')
+    expect(picked.destinationPath).toBe('E:\\Backups\\Strahd - Media')
+    expect(typeof picked.destinationToken).toBe('string')
+
+    mockCollectCampaignMedia.mockResolvedValueOnce({ copiedFiles: 1 })
+    await collectHandler(trustedEvent, fakeCampaign, 'req-3', {
+      destinationToken: picked.destinationToken,
+    })
+    expect(mockCollectCampaignMedia).toHaveBeenCalledWith(
+      fakeCampaign,
+      expect.any(Function),
+      undefined,
+      { customDestination: authorizedRecord },
+    )
+
+    // 4. Reusing the consumed token fails closed
+    expect(() =>
+      collectHandler(trustedEvent, fakeCampaign, 'req-4', {
+        destinationToken: picked.destinationToken,
+      }),
+    ).toThrow(/Collect destination expired/)
   })
 })

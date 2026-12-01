@@ -6,6 +6,7 @@ import type {
   AmbientLayerPresetSettings,
   AmbientPreset,
   Campaign,
+  CollectCampaignMediaOptions,
   CollectCampaignMediaResult,
   CollectMediaProgress,
   Climate,
@@ -54,6 +55,7 @@ interface CampaignStore {
   collectCampaignMedia: (
     id: string,
     onProgress: (progress: CollectMediaProgress) => void,
+    options?: CollectCampaignMediaOptions,
   ) => Promise<CollectCampaignMediaResult | null>
   relocateCampaignMedia: (id: string, replacements: ReadonlyMap<string, string>) => number
   setActiveCampaign: (id: string | null) => void
@@ -480,11 +482,14 @@ export const useCampaignStore = create<CampaignStore>((set, get) => ({
     persist(campaigns)
   },
 
-  collectCampaignMedia: async (id, onProgress) => {
+  collectCampaignMedia: async (id, onProgress, options) => {
     const campaign = get().campaigns.find((candidate) => candidate.id === id)
     if (!campaign) return null
 
-    const result = await window.api.collectCampaignMedia(campaign, onProgress)
+    const result =
+      options !== undefined
+        ? await window.api.collectCampaignMedia(campaign, onProgress, options)
+        : await window.api.collectCampaignMedia(campaign, onProgress)
     if (result.pathUpdates.length === 0) return result
 
     const replacements = new Map(

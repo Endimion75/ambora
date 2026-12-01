@@ -1,7 +1,17 @@
 import { useState } from 'react'
-import { GripVertical, Youtube, Music, Trash2, Play, Pause, AlertTriangle } from 'lucide-react'
+import {
+  GripVertical,
+  Youtube,
+  Music,
+  Trash2,
+  Play,
+  Pause,
+  AlertTriangle,
+  FolderOpen,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { revealAudioInFolder } from '@/lib/showAudioInFolder'
 import { cn, formatDuration } from '@/lib/utils'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import type { DropPosition } from '@/lib/reorderItems'
@@ -243,6 +253,18 @@ export function TrackListItem({
       <span className={cn('shrink-0 text-[13px] text-text-tertiary', !enabled && 'opacity-50')}>
         {formatDuration(track.duration)}
       </span>
+      {track.source === 'local' && track.localFilePath && (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="shrink-0 text-text-tertiary opacity-60 transition-opacity hover:text-text-primary group-hover:opacity-100 focus-visible:opacity-100"
+          onClick={() => void revealAudioInFolder(track.localFilePath)}
+          title="Show in folder"
+          aria-label={`Show ${track.title} in folder`}
+        >
+          <FolderOpen className="size-3.5" />
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="icon-xs"

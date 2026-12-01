@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   ChevronDown,
+  FolderOpen,
   FolderPlus,
   Grid3X3,
   Maximize2,
@@ -19,9 +20,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { WheelSlider } from '@/components/WheelSlider'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { ACCEPTED_AUDIO, ACCEPTED_AUDIO_EXTENSIONS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
+import { ACCEPTED_AUDIO_EXTENSIONS, SOUNDBOARD_DEFAULTS } from '@/lib/constants'
 import { isInternalReorderDrag } from '@/lib/reorderItems'
-import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import { shouldClearDiagnosticOnProbeSuccess } from '@/lib/mediaAvailability'
+import { revealAudioInFolder } from '@/lib/showAudioInFolder'
+import { validateLocalAudioFile, validateLocalAudioFilePath } from '@/lib/validateLocalAudio'
 import { resolveSoundboardPadVisual, soundboardIconFor } from '@/lib/soundboardPad'
 import { activeShortcutAssignment } from '@/lib/soundboardShortcuts'
 import { useCampaignStore } from '@/store/campaignStore'
@@ -57,41 +60,26 @@ function RelinkSoundWarning({
 }: {
   sound: SoundboardSound
   reason: string
-  onRelink: (file: File) => void | Promise<void>
+  onRelink: () => void | Promise<void>
 }): React.JSX.Element {
-  const inputRef = useRef<HTMLInputElement>(null)
-
   return (
-    <>
-      <input
-        ref={inputRef}
-        type="file"
-        accept={ACCEPTED_AUDIO}
-        className="hidden"
-        onChange={(event) => {
-          const file = event.target.files?.[0]
-          if (file) void onRelink(file)
-          event.target.value = ''
-        }}
-      />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className="flex size-6 shrink-0 items-center justify-center rounded text-warning hover:bg-warning/10"
-            onClick={() => inputRef.current?.click()}
-            aria-label={`Relocate ${sound.name}: ${reason}`}
-          >
-            <TriangleAlert className="size-3.5" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="top" sideOffset={8} className="max-w-[280px]">
-          <p className="font-medium">This sound can&rsquo;t be played</p>
-          <p className="text-text-secondary">{reason}</p>
-          <p className="text-accent">Click to locate the file</p>
-        </TooltipContent>
-      </Tooltip>
-    </>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          className="flex size-6 shrink-0 items-center justify-center rounded text-warning hover:bg-warning/10"
+          onClick={() => void onRelink()}
+          aria-label={`Relocate ${sound.name}: ${reason}`}
+        >
+          <TriangleAlert className="size-3.5" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={8} className="max-w-[280px]">
+        <p className="font-medium">This sound can&rsquo;t be played</p>
+        <p className="text-text-secondary">{reason}</p>
+        <p className="text-accent">Click to locate the file</p>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -113,8 +101,6 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
   const [assigningId, setAssigningId] = useState<string | null>(null)
   const [activityById, setActivityById] = useState<Record<string, SoundboardActivity>>({})
   const [isDragOver, setIsDragOver] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const folderInputRef = useRef<HTMLInputElement>(null)
   const unplayable = useDiagnosticsStore((state) => state.unplayable)
   const activeAssigningId = activeShortcutAssignment(assigningId, sounds)
   const unavailableCount = sounds.reduce(
@@ -182,7 +168,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
         // pad pressed mid-probe can record a 'playback' diagnostic in the
         // meantime, and clearing on the stale value would discard it.
         const current = useDiagnosticsStore.getState().unplayable[sound.id]
-        if (current?.source === 'probe') {
+        if (shouldClearDiagnosticOnProbeSuccess(current)) {
           diagnostics.clearUnplayable(sound.id)
         }
       }
@@ -233,6 +219,59 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [activeAssigningId, campaign.id, play, sounds, updateSoundboardSound])
 
+  async function addFilePaths(filePaths: string[]): Promise<number> {
+    const createdIds: string[] = []
+    for (const filePath of filePaths) {
+      const validated = await validateLocalAudioFilePath(filePath)
+      if (!validated) continue
+      const created = addSoundboardSound(campaign.id, {
+        name: validated.title.replace(/\.[^.]+$/, ''),
+        localFilePath: validated.localFilePath,
+        duration: validated.duration,
+        volume: SOUNDBOARD_DEFAULTS.volume,
+        playbackMode: 'restart',
+        pitchVariation: SOUNDBOARD_DEFAULTS.pitchVariation,
+      })
+      if (created) createdIds.push(created.id)
+    }
+    if (createdIds.length === 1) setAssigningId(createdIds[0])
+    if (createdIds.length > 0) {
+      toast.success(`${String(createdIds.length)} sound${createdIds.length === 1 ? '' : 's'} added`)
+    }
+    return createdIds.length
+  }
+
+  async function handlePickSoundFiles(): Promise<void> {
+    try {
+      const filePaths = await window.api.pickAudioFiles({ multiple: true })
+      if (!filePaths) return
+      if (filePaths.length === 0) {
+        toast.error('No supported audio files found')
+        return
+      }
+      await addFilePaths(filePaths)
+    } catch {
+      toast.error('Could not open audio file picker')
+    }
+  }
+
+  async function handlePickSoundFolder(): Promise<void> {
+    try {
+      const result = await window.api.pickAudioFolder()
+      if (!result) return
+      if (result.filePaths.length === 0) {
+        toast.error('No supported audio files found')
+        return
+      }
+      await addFilePaths(result.filePaths)
+      if (result.truncated) {
+        toast.warning('Folder import reached the maximum scan limit; remaining files were skipped')
+      }
+    } catch {
+      toast.error('Could not open folder picker')
+    }
+  }
+
   async function addFiles(files: FileList | File[] | null): Promise<void> {
     if (!files) return
     const audioFiles = Array.from(files).filter((file) => {
@@ -259,19 +298,23 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
     } else if (audioFiles.length === 0 && files.length > 0) {
       toast.error('No supported audio files found')
     }
-    if (fileInputRef.current) fileInputRef.current.value = ''
-    if (folderInputRef.current) folderInputRef.current.value = ''
   }
 
-  async function relinkSound(soundId: string, file: File): Promise<void> {
-    const validated = await validateLocalAudioFile(file)
-    if (!validated) return
-    SoundboardEngine.getInstance().stop(soundId)
-    relinkSoundboardSound(campaign.id, soundId, validated.localFilePath, validated.duration)
-    const diagnostics = useDiagnosticsStore.getState()
-    diagnostics.forgetTrack(soundId)
-    diagnostics.markProbed(soundId)
-    toast.success('Sound file relocated')
+  async function relinkSound(soundId: string): Promise<void> {
+    try {
+      const filePaths = await window.api.pickAudioFiles({ multiple: false })
+      if (!filePaths || filePaths.length === 0) return
+      const validated = await validateLocalAudioFilePath(filePaths[0])
+      if (!validated) return
+      SoundboardEngine.getInstance().stop(soundId)
+      relinkSoundboardSound(campaign.id, soundId, validated.localFilePath, validated.duration)
+      const diagnostics = useDiagnosticsStore.getState()
+      diagnostics.forgetTrack(soundId)
+      diagnostics.markProbed(soundId)
+      toast.success('Sound file relocated')
+    } catch {
+      toast.error('Could not open audio file picker')
+    }
   }
 
   return (
@@ -328,30 +371,12 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                 </span>
               )}
             </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={ACCEPTED_AUDIO}
-              multiple
-              className="hidden"
-              onChange={(event) => void addFiles(event.target.files)}
-            />
-            <input
-              ref={(node) => {
-                folderInputRef.current = node
-                node?.setAttribute('webkitdirectory', '')
-              }}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(event) => void addFiles(event.target.files)}
-            />
             {panelMode !== 'hidden' && (
               <>
-                <Button variant="ghost" size="sm" onClick={() => folderInputRef.current?.click()}>
+                <Button variant="ghost" size="sm" onClick={() => void handlePickSoundFolder()}>
                   <FolderPlus className="size-4" /> Add folder
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => fileInputRef.current?.click()}>
+                <Button variant="ghost" size="sm" onClick={() => void handlePickSoundFiles()}>
                   <Plus className="size-4" /> Add sound
                 </Button>
               </>
@@ -414,7 +439,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                 <button
                   type="button"
                   className="flex w-full items-center justify-center py-8 text-[13px] text-text-tertiary hover:text-text-secondary"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => void handlePickSoundFiles()}
                 >
                   Add local one-shot sounds to this campaign
                 </button>
@@ -423,7 +448,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                   {sounds.map((sound) => (
                     <div
                       key={sound.id}
-                      className={`grid min-h-14 grid-cols-[48px_minmax(80px,1fr)_32px_92px_minmax(80px,140px)_132px_32px_24px] items-center gap-2 px-3 ${unplayable[sound.id] ? 'bg-warning/5' : 'bg-surface-1'}`}
+                      className={`group grid min-h-14 grid-cols-[48px_minmax(80px,1fr)_32px_92px_minmax(80px,140px)_132px_32px_24px_24px] items-center gap-2 px-3 ${unplayable[sound.id] ? 'bg-warning/5' : 'bg-surface-1'}`}
                     >
                       <SoundKey
                         letter={
@@ -458,7 +483,7 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                           <RelinkSoundWarning
                             sound={sound}
                             reason={unplayable[sound.id].reason}
-                            onRelink={(file) => relinkSound(sound.id, file)}
+                            onRelink={() => relinkSound(sound.id)}
                           />
                         ) : null}
                       </div>
@@ -532,6 +557,22 @@ export function Soundboard({ campaign }: SoundboardProps): React.JSX.Element {
                           <Play className="size-4 fill-current" />
                         )}
                       </Button>
+                      {sound.localFilePath ? (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          className="text-text-tertiary opacity-60 transition-opacity hover:text-text-primary group-hover:opacity-100 focus-visible:opacity-100"
+                          title="Show in folder"
+                          aria-label={`Show ${sound.name} in folder`}
+                          onClick={() =>
+                            void revealAudioInFolder(sound.localFilePath, { relinkHint: true })
+                          }
+                        >
+                          <FolderOpen className="size-3.5" />
+                        </Button>
+                      ) : (
+                        <span aria-hidden="true" />
+                      )}
                       <Button
                         variant="ghost"
                         size="icon-xs"

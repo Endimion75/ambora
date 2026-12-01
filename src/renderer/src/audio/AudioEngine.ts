@@ -194,6 +194,16 @@ export class AudioEngine {
     this.onDurationAvailable = callback
   }
 
+  /**
+   * Remove recovered track IDs from the current session's failed-track set
+   * without interrupting or restarting live playback.
+   */
+  clearFailedTrackIds(trackIds: Iterable<string>): void {
+    for (const trackId of trackIds) {
+      this.failedTrackIds.delete(trackId)
+    }
+  }
+
   private reportDuration(track: Track, player: ITrackPlayer): void {
     if (track.duration !== undefined) return
 
@@ -576,6 +586,9 @@ export class AudioEngine {
       }
       return false
     }
+
+    this.failedTrackIds.delete(track.id)
+    useDiagnosticsStore.getState().clearUnplayable(track.id)
 
     this.connectPlayer(player, channel)
 

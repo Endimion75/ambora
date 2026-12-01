@@ -8,12 +8,17 @@ import type {
   RemoteCommand,
   RemoteStateMessage,
   RemoteFullState,
+  CollectCampaignMediaOptions,
   CollectCampaignMediaResult,
   CollectMediaProgress,
   ExportCampaignArchiveOptions,
   ExportCampaignArchiveResult,
   ImportCampaignArchiveResult,
   InspectedCampaignImport,
+  PickAudioFilesOptions,
+  PickAudioFolderResult,
+  PickedCollectDestination,
+  ShowAudioInFolderResult,
   UpdateStatus,
   RemoteClientInfo,
 } from '../shared/types'
@@ -55,6 +60,12 @@ const api = {
   },
   probeAudioFile: (filePath: string): Promise<AudioProbeResult> =>
     ipcRenderer.invoke('audio:probe-file', filePath),
+  showAudioInFolder: (filePath: string): Promise<ShowAudioInFolderResult> =>
+    ipcRenderer.invoke('audio:show-in-folder', filePath),
+  pickAudioFiles: (options?: PickAudioFilesOptions): Promise<string[] | null> =>
+    ipcRenderer.invoke('audio:pick-files', options),
+  pickAudioFolder: (): Promise<PickAudioFolderResult | null> =>
+    ipcRenderer.invoke('audio:pick-folder'),
 
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('app:get-version'),
   exportCampaign: (json: string, suggestedName: string): Promise<boolean> =>
@@ -118,9 +129,17 @@ const api = {
     ipcRenderer.invoke('campaign:pick-folder', defaultPath),
   checkAudioPaths: (paths: string[]): Promise<Record<string, AudioPathCheckEntry>> =>
     ipcRenderer.invoke('campaign:check-audio-paths', paths),
+  getCollectMediaDestination: (campaignId: string): Promise<string> =>
+    ipcRenderer.invoke('campaign:get-collect-destination', campaignId),
+  pickCollectMediaDestination: (
+    campaignId: string,
+    campaignName: string,
+  ): Promise<PickedCollectDestination | null> =>
+    ipcRenderer.invoke('campaign:pick-collect-destination', campaignId, campaignName),
   collectCampaignMedia: async (
     campaign: Campaign,
     onProgress: (progress: CollectMediaProgress) => void,
+    options?: CollectCampaignMediaOptions,
   ): Promise<CollectCampaignMediaResult> => {
     const requestId = createRequestId()
     const handler = (
@@ -131,11 +150,10 @@ const api = {
     }
     ipcRenderer.on('campaign:collect-media-progress', handler)
     try {
-      const result: CollectCampaignMediaResult = await ipcRenderer.invoke(
-        'campaign:collect-media',
-        campaign,
-        requestId,
-      )
+      const result: CollectCampaignMediaResult =
+        options !== undefined
+          ? await ipcRenderer.invoke('campaign:collect-media', campaign, requestId, options)
+          : await ipcRenderer.invoke('campaign:collect-media', campaign, requestId)
       onProgress(result.finalProgress)
       return result
     } finally {

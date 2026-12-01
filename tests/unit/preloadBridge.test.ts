@@ -68,6 +68,9 @@ const EXPECTED_API_KEYS = [
   'getLufs',
   'cancelLufs',
   'probeAudioFile',
+  'showAudioInFolder',
+  'pickAudioFiles',
+  'pickAudioFolder',
   'getAppVersion',
   'exportCampaign',
   'importCampaign',
@@ -77,6 +80,8 @@ const EXPECTED_API_KEYS = [
   'discardRestoredArchive',
   'pickMediaFolder',
   'checkAudioPaths',
+  'getCollectMediaDestination',
+  'pickCollectMediaDestination',
   'collectCampaignMedia',
   'getServerInfo',
   'onRemoteCommand',
@@ -183,6 +188,15 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
     api.probeAudioFile('/audio/tavern.mp3')
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('audio:probe-file', '/audio/tavern.mp3')
 
+    api.showAudioInFolder('/audio/tavern.mp3')
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('audio:show-in-folder', '/audio/tavern.mp3')
+
+    api.pickAudioFiles({ multiple: false })
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('audio:pick-files', { multiple: false })
+
+    api.pickAudioFolder()
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('audio:pick-folder')
+
     api.getAppVersion()
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('app:get-version')
 
@@ -208,6 +222,19 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('campaign:check-audio-paths', [
       'D:\\Audio\\a.mp3',
     ])
+
+    api.getCollectMediaDestination('camp-1')
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith(
+      'campaign:get-collect-destination',
+      'camp-1',
+    )
+
+    api.pickCollectMediaDestination('camp-1', 'Curse of Strahd')
+    expect(mockIpcRenderer.invoke).toHaveBeenCalledWith(
+      'campaign:pick-collect-destination',
+      'camp-1',
+      'Curse of Strahd',
+    )
 
     api.getServerInfo()
     expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('server:get-info')
@@ -310,6 +337,7 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
       copiedBytes: 200,
       failures: [],
       pathUpdates: [],
+      destinationPath: '/managed/camp-1/media',
       finalProgress,
     }
 
@@ -340,6 +368,16 @@ describe('preload bridge least-privilege and sandbox compatibility', () => {
     expect(onProgress).toHaveBeenNthCalledWith(1, midProgress)
     expect(onProgress).toHaveBeenNthCalledWith(2, finalProgress)
     expect(listeners.get('campaign:collect-media-progress')?.size ?? 0).toBe(0)
+
+    // Custom destination token option is forwarded cleanly
+    mockIpcRenderer.invoke.mockResolvedValueOnce(mockResult)
+    await api.collectCampaignMedia(fakeCampaign, vi.fn(), { destinationToken: 'dest-tok-1' })
+    expect(mockIpcRenderer.invoke).toHaveBeenLastCalledWith(
+      'campaign:collect-media',
+      fakeCampaign,
+      expect.any(String),
+      { destinationToken: 'dest-tok-1' },
+    )
   })
 
   it('cleans up collectCampaignMedia listener on error and supports getRandomValues UUID fallback', async () => {

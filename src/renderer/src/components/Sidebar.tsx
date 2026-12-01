@@ -47,22 +47,50 @@ import {
   deserializeCampaignFromImport,
   validateCampaignImportAgainstLibrary,
 } from '@/lib/campaignExport'
-import type {
-  ArchiveImportSummary,
-  Campaign,
-  CampaignArchiveProgress,
-  CollectCampaignMediaResult,
-  CollectMediaProgress,
-} from '@/lib/types'
+import type { ArchiveImportSummary, Campaign, CampaignArchiveProgress } from '@/lib/types'
 import { AmboraLogo } from './AmboraLogo'
 import { QRCodePanel } from './QRCodePanel'
 import { UpdateNotice } from './UpdateNotice'
 import { SidebarSection } from './SidebarSection'
 import { AudioMixer } from './AudioMixer'
 import { ActiveSounds } from './ActiveSounds'
+import { CollectMediaDialog } from './CollectMediaDialog'
 import { ExportCampaignDialog } from './ExportCampaignDialog'
 import { RelocateMediaDialog } from './RelocateMediaDialog'
 import { useAudioEngine } from '@/hooks/useAudioEngine'
+import {
+  refreshCampaignMediaAvailability,
+  type MediaAvailabilityRefreshResult,
+} from '@/lib/mediaAvailability'
+
+function notifyMediaRefreshResult(result: MediaAvailabilityRefreshResult): void {
+  if (result.busy || result.superseded) return
+  if (result.checked === 0) {
+    toast.info('No local audio files in this campaign')
+    return
+  }
+  if (result.unavailable === 0) {
+    if (result.recovered > 0) {
+      toast.success(
+        `All ${String(result.checked)} local audio file${result.checked === 1 ? '' : 's'} available (${String(result.recovered)} recovered)`,
+      )
+    } else {
+      toast.success(
+        `All ${String(result.checked)} local audio file${result.checked === 1 ? '' : 's'} available`,
+      )
+    }
+    return
+  }
+  if (result.recovered > 0) {
+    toast.warning(
+      `${String(result.recovered)} recovered · ${String(result.unavailable)} of ${String(result.checked)} still unavailable`,
+    )
+    return
+  }
+  toast.warning(
+    `${String(result.unavailable)} of ${String(result.checked)} local audio file${result.checked === 1 ? '' : 's'} unavailable`,
+  )
+}
 
 function CampaignItem({
   campaign,
@@ -74,24 +102,12 @@ function CampaignItem({
   onSelect: () => void
 }): React.JSX.Element {
   const { id, name } = campaign
-  const { updateCampaign, deleteCampaign, collectCampaignMedia } = useCampaignStore()
+  const { updateCampaign, deleteCampaign } = useCampaignStore()
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [relocateOpen, setRelocateOpen] = useState(false)
   const [collectOpen, setCollectOpen] = useState(false)
-  const [collecting, setCollecting] = useState(false)
-  const [collectResult, setCollectResult] = useState<CollectCampaignMediaResult | null>(null)
-  const [collectProgress, setCollectProgress] = useState<CollectMediaProgress>({
-    completedFiles: 0,
-    totalFiles: 0,
-    copiedFiles: 0,
-    skippedFiles: 0,
-    failedFiles: 0,
-    completedBytes: 0,
-    copiedBytes: 0,
-    totalBytes: 0,
-    failures: [],
-  })
+  const [refreshingMedia, setRefreshingMedia] = useState(false)
 
   const {
     isEditing: renameIsEditing,
@@ -111,28 +127,17 @@ function CampaignItem({
     toast.success('Campaign deleted')
   }
 
-  async function handleCollectMedia(): Promise<void> {
-    setCollecting(true)
-    setCollectProgress(emptyCollectProgress())
+  async function handleRefreshMedia(): Promise<void> {
+    if (refreshingMedia) return
+    setRefreshingMedia(true)
     try {
-      const result = await collectCampaignMedia(id, setCollectProgress)
-      if (!result) {
-        toast.error('Campaign no longer exists')
-        setCollectOpen(false)
-        return
-      }
-      setCollectResult(result)
+      const result = await refreshCampaignMediaAvailability(id)
+      notifyMediaRefreshResult(result)
     } catch {
-      toast.error('Failed to collect campaign media')
+      toast.error('Failed to refresh media availability')
     } finally {
-      setCollecting(false)
+      setRefreshingMedia(false)
     }
-  }
-
-  function openCollectDialog(): void {
-    setCollectResult(null)
-    setCollectProgress(emptyCollectProgress())
-    setCollectOpen(true)
   }
 
   return (
@@ -169,9 +174,12 @@ function CampaignItem({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" side="right">
             <DropdownMenuItem onClick={startRenameEditing}>Rename</DropdownMenuItem>
-            <DropdownMenuItem onClick={openCollectDialog}>Collect Media</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setCollectOpen(true)}>Collect Media</DropdownMenuItem>
             <DropdownMenuItem onClick={() => setRelocateOpen(true)}>
               Relocate media library
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={refreshingMedia} onClick={() => void handleRefreshMedia()}>
+              {refreshingMedia ? 'Refreshing media…' : 'Refresh media availability'}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setExportOpen(true)}>Export</DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -185,6 +193,8 @@ function CampaignItem({
       <ExportCampaignDialog campaign={campaign} open={exportOpen} onOpenChange={setExportOpen} />
 
       <RelocateMediaDialog campaign={campaign} open={relocateOpen} onOpenChange={setRelocateOpen} />
+
+      <CollectMediaDialog campaign={campaign} open={collectOpen} onOpenChange={setCollectOpen} />
 
       <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
         <AlertDialogContent>
@@ -202,83 +212,8 @@ function CampaignItem({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      <Dialog
-        open={collectOpen}
-        onOpenChange={(open) => {
-          if (!collecting) setCollectOpen(open)
-        }}
-      >
-        <DialogContent className="max-w-[480px]" showCloseButton={false}>
-          {collecting || collectResult ? (
-            <>
-              <DialogHeader>
-                <DialogTitle>Collect media for &ldquo;{name}&rdquo;</DialogTitle>
-                <DialogDescription>
-                  Local media is copied into this campaign&rsquo;s internal managed media folder.
-                  Original files are not moved or deleted.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="flex flex-col gap-4">
-                <CollectionMetrics
-                  copiedFiles={collectProgress.copiedFiles}
-                  copiedBytes={collectProgress.copiedBytes}
-                  skippedFiles={collectProgress.skippedFiles}
-                />
-                <CollectProgress progress={collectProgress} complete={!collecting} />
-                {collectProgress.failures.length > 0 ? (
-                  <CollectionFailures failures={collectProgress.failures} />
-                ) : (
-                  !collecting && (
-                    <div className="flex items-center gap-2 text-[13px] text-success">
-                      <CheckCircle2 className="size-4" />
-                      All referenced local files are available in the campaign folder.
-                    </div>
-                  )
-                )}
-              </div>
-              <DialogFooter>
-                <Button disabled={collecting} onClick={() => setCollectOpen(false)}>
-                  Close
-                </Button>
-              </DialogFooter>
-            </>
-          ) : (
-            <>
-              <DialogHeader>
-                <DialogTitle>Collect media for &ldquo;{name}&rdquo;?</DialogTitle>
-                <DialogDescription>
-                  Copy all local music, ambient clips, and soundboard sounds into this
-                  campaign&rsquo;s internal managed media folder. Original files will not be moved
-                  or deleted.
-                </DialogDescription>
-              </DialogHeader>
-              <DialogFooter>
-                <Button variant="ghost" onClick={() => setCollectOpen(false)}>
-                  Cancel
-                </Button>
-                <Button onClick={() => void handleCollectMedia()}>Collect Media</Button>
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
     </>
   )
-}
-
-function emptyCollectProgress(): CollectMediaProgress {
-  return {
-    completedFiles: 0,
-    totalFiles: 0,
-    copiedFiles: 0,
-    skippedFiles: 0,
-    failedFiles: 0,
-    completedBytes: 0,
-    copiedBytes: 0,
-    totalBytes: 0,
-    failures: [],
-  }
 }
 
 function formatBytes(bytes: number): string {
@@ -287,104 +222,6 @@ function formatBytes(bytes: number): string {
   const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
   const value = bytes / 1024 ** unitIndex
   return `${value >= 10 || unitIndex === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unitIndex]}`
-}
-
-function ResultMetric({ label, value }: { label: string; value: string }): React.JSX.Element {
-  return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-md bg-surface-2 p-3">
-      <span className="text-[11px] text-text-tertiary">{label}</span>
-      <span className="truncate text-[14px] font-medium text-text-primary">{value}</span>
-    </div>
-  )
-}
-
-function CollectionMetrics({
-  copiedFiles,
-  copiedBytes,
-  skippedFiles,
-}: {
-  copiedFiles: number
-  copiedBytes: number
-  skippedFiles: number
-}): React.JSX.Element {
-  return (
-    <div className="grid grid-cols-3 gap-3">
-      <ResultMetric label="Copied" value={String(copiedFiles)} />
-      <ResultMetric label="Disk used" value={formatBytes(copiedBytes)} />
-      <ResultMetric label="Already there" value={String(skippedFiles)} />
-    </div>
-  )
-}
-
-function CollectionFailures({
-  failures,
-}: {
-  failures: CollectMediaProgress['failures']
-}): React.JSX.Element {
-  return (
-    <div className="flex max-h-48 flex-col gap-2 overflow-y-auto rounded-md border border-warning/30 bg-warning/10 p-3">
-      <div className="flex items-center gap-2 text-[13px] font-medium text-warning">
-        <AlertTriangle className="size-4 shrink-0" />
-        {failures.length} file{failures.length === 1 ? '' : 's'} could not be collected
-      </div>
-      <ul className="flex flex-col gap-2">
-        {failures.map((failure, index) => (
-          <li key={index} className="min-w-0 text-[12px] text-warning/80">
-            <p className="break-all text-text-secondary">{failure.sourcePath}</p>
-            <p>{failure.reason}</p>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
-
-function CollectProgress({
-  progress,
-  complete,
-}: {
-  progress: CollectMediaProgress
-  complete: boolean
-}): React.JSX.Element {
-  const percentage = complete
-    ? 100
-    : progress.totalBytes > 0
-      ? Math.round((progress.completedBytes / progress.totalBytes) * 100)
-      : progress.totalFiles > 0 && progress.completedFiles === progress.totalFiles
-        ? 100
-        : 0
-
-  return (
-    <div className="flex flex-col gap-2" aria-live="polite">
-      <div className="flex items-center justify-between text-[12px] text-text-secondary">
-        <span>
-          {complete
-            ? 'Collection complete'
-            : progress.totalFiles === 0
-              ? 'Preparing files...'
-              : 'Collecting files...'}
-        </span>
-        {progress.totalFiles > 0 && (
-          <span>
-            {progress.completedFiles} of {progress.totalFiles}
-          </span>
-        )}
-      </div>
-      <div
-        role="progressbar"
-        aria-label="Collecting campaign media"
-        aria-valuemin={0}
-        aria-valuemax={progress.totalBytes || 1}
-        aria-valuenow={progress.completedBytes}
-        className="h-2 overflow-hidden rounded-full bg-surface-3"
-      >
-        <div
-          className="h-full rounded-full bg-accent transition-[width] duration-200 motion-reduce:transition-none"
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
-    </div>
-  )
 }
 
 export function Sidebar(): React.JSX.Element {

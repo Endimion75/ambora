@@ -131,6 +131,31 @@ function ensureSafeDirectory(
   return realTarget
 }
 
+export function assertPathOutsideProductionProfileInDev(
+  candidatePath: string,
+  platform: NodeJS.Platform = process.platform,
+  fsOps: Pick<ProfileFsOps, 'realpathSync'> = DEFAULT_FS_OPS,
+): void {
+  if (app.isPackaged) return
+
+  let appDataDir: string
+  try {
+    appDataDir = app.getPath('appData')
+  } catch {
+    return
+  }
+  if (!appDataDir || appDataDir.trim().length === 0) return
+
+  const prodRoots = productionProfileRoots(appDataDir, fsOps as ProfileFsOps)
+  for (const prodRoot of prodRoots) {
+    if (isSameOrInside(prodRoot, candidatePath, platform)) {
+      throw new Error(
+        'Cannot write into the production Ambora profile directory while running in development mode',
+      )
+    }
+  }
+}
+
 export function resolveDevProfilePaths(appDataDir: string): {
   userDataDir: string
   sessionDataDir: string

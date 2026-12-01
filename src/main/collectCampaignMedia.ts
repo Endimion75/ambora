@@ -12,6 +12,7 @@ import type {
 } from '../shared/types'
 import { validateSingleCampaign } from './campaignValidation'
 import { validateLocalAudioPath } from './localAudioPath'
+import { assertPathOutsideProductionProfileInDev } from './profile'
 
 interface MediaReference {
   mediaType: CampaignMediaType
@@ -23,7 +24,19 @@ interface MediaReference {
 
 interface CopyTask extends MediaReference {
   size: number
-  typeDir: string
+}
+
+export interface AuthorizedCollectDestination {
+  campaignId: string
+  parentDir: string
+  parentRealPath: string
+  baseDirName: string
+  plannedDirPath: string
+}
+
+export interface CollectCampaignMediaInternalOptions {
+  customDestination?: AuthorizedCollectDestination
+  platform?: NodeJS.Platform
 }
 
 export interface CollectMediaFsOps {
@@ -46,16 +59,249 @@ export const DEFAULT_FS_OPS: CollectMediaFsOps = {
 
 const MAX_REQUEST_ID_LENGTH = 128
 const MAX_CAMPAIGN_ID_LENGTH = 128
+const MAX_CUSTOM_DIR_STEM_LENGTH = 80
+const MAX_PARENT_DIR_LENGTH = 4096
 const MAX_CONCURRENT_COLLECTS = 4
 const MAX_DESTINATION_ATTEMPTS = 10_000
 const MAX_EXCLUSIVE_OPEN_RETRIES = 32
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\x00-\x1f]/
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_RE = /[\x00-\x1f]/g
 const WINDOWS_PROHIBITED_SEGMENT_RE = /[<>:"/\\|?*]/
+const WINDOWS_PROHIBITED_SEGMENT_GLOBAL_RE = /[<>:"/\\|?*]/g
 const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3])$/i
 
 const activeCampaignCollects = new Set<string>()
+
+/**
+ * Resolve Ambora's default managed media directory for a campaign.
+ */
+export function getDefaultCollectMediaDestination(campaignId: unknown): string {
+  const validatedId = validateManagedCampaignId(campaignId)
+  const userDataDir = resolve(app.getPath('userData'))
+  const campaignsDir = resolve(userDataDir, 'ambora-data', 'campaigns')
+  const campaignDir = resolve(campaignsDir, validatedId)
+  if (!isInside(campaignsDir, campaignDir) || campaignDir === campaignsDir) {
+    throw new Error('Invalid campaign id')
+  }
+  return join(campaignDir, 'media')
+}
+
+/**
+ * Sanitize a campaign name into a safe, human-readable dedicated media
+ * subdirectory name for custom Collect Media destinations.
+ */
+export function sanitizeCampaignMediaDirName(campaignName: unknown): string {
+  const fallback = 'Ambora Campaign - Media'
+  if (typeof campaignName !== 'string') return fallback
+
+  let cleaned = campaignName
+    .replace(CONTROL_CHAR_GLOBAL_RE, '')
+    .replace(WINDOWS_PROHIBITED_SEGMENT_GLOBAL_RE, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[ .]+|[ .]+$/g, '')
+    .slice(0, MAX_CUSTOM_DIR_STEM_LENGTH)
+    .replace(/[ .]+$/g, '')
+
+  const stemBase = cleaned.split('.')[0] ?? ''
+  if (!cleaned || WINDOWS_RESERVED_DEVICE_RE.test(stemBase)) {
+    cleaned = 'Ambora Campaign'
+  }
+
+  const candidate = `${cleaned} - Media`
+  return isSafeManagedSegment(candidate) ? candidate : fallback
+}
+
+function mediaSubdirForMode(
+  mediaType: CampaignMediaType,
+  mode: 'managed' | 'custom',
+): 'music' | 'ambient' | 'sfx' | 'soundboard' {
+  if (mode === 'custom' && mediaType === 'sfx') {
+    return 'soundboard'
+  }
+  return mediaType
+}
+
+function normalizePathKey(targetPath: string, platform: NodeJS.Platform): string {
+  const resolved = resolve(targetPath)
+  return platform === 'win32' || platform === 'darwin' ? resolved.toLowerCase() : resolved
+}
+
+async function verifyCustomParentDirectory(
+  parentDir: string,
+  expectedRealPath: string | null,
+  fsOps: CollectMediaFsOps,
+  platform: NodeJS.Platform,
+): Promise<{ lexicalPath: string; realPath: string }> {
+  if (
+    typeof parentDir !== 'string' ||
+    parentDir.trim().length === 0 ||
+    parentDir.length > MAX_PARENT_DIR_LENGTH ||
+    CONTROL_CHAR_RE.test(parentDir) ||
+    !isAbsolute(parentDir)
+  ) {
+    throw new Error('Selected destination must be an absolute directory path')
+  }
+
+  const lexicalPath = resolve(parentDir)
+  assertPathOutsideProductionProfileInDev(lexicalPath, platform)
+
+  let parentStats: Awaited<ReturnType<typeof lstat>>
+  try {
+    parentStats = await fsOps.lstat(lexicalPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      throw new Error('Selected destination folder does not exist')
+    }
+    throw error
+  }
+
+  if (parentStats.isSymbolicLink()) {
+    throw new Error('Selected destination folder cannot be a symbolic link or junction')
+  }
+  if (!parentStats.isDirectory()) {
+    throw new Error('Selected destination path is not a directory')
+  }
+
+  const realPath = await fsOps.realpath(lexicalPath)
+  assertPathOutsideProductionProfileInDev(realPath, platform)
+
+  if (
+    expectedRealPath !== null &&
+    normalizePathKey(realPath, platform) !== normalizePathKey(expectedRealPath, platform)
+  ) {
+    throw new Error('Selected destination folder changed before collection started')
+  }
+
+  return { lexicalPath, realPath }
+}
+
+/**
+ * Validate a native-picker-selected parent directory and preview a dedicated,
+ * collision-safe campaign media directory beneath it without creating any
+ * files or directories yet.
+ *
+ * Adapted from Elettrico's `feature/general-controls-and-mixer` (`a95054d`)
+ * with main-process destination authorization, symlink/junction checks, and
+ * dev/prod profile isolation.
+ */
+export async function prepareCustomCollectDestination(
+  campaignId: unknown,
+  campaignName: unknown,
+  selectedParentDir: unknown,
+  fsOpsOverride?: Partial<CollectMediaFsOps>,
+  platform: NodeJS.Platform = process.platform,
+): Promise<AuthorizedCollectDestination> {
+  const validatedId = validateManagedCampaignId(campaignId)
+  if (typeof selectedParentDir !== 'string') {
+    throw new Error('Selected destination must be a valid directory path')
+  }
+
+  const fsOps: CollectMediaFsOps = fsOpsOverride
+    ? { ...DEFAULT_FS_OPS, ...fsOpsOverride }
+    : DEFAULT_FS_OPS
+
+  const verifiedParent = await verifyCustomParentDirectory(selectedParentDir, null, fsOps, platform)
+  const baseDirName = sanitizeCampaignMediaDirName(campaignName)
+
+  for (let index = 1; index <= MAX_DESTINATION_ATTEMPTS; index += 1) {
+    const candidateName = index === 1 ? baseDirName : `${baseDirName}-${index}`
+    if (!isSafeManagedSegment(candidateName)) {
+      throw new Error('Unsafe campaign media directory name')
+    }
+    const candidateLexical = join(verifiedParent.lexicalPath, candidateName)
+    if (
+      !isInside(verifiedParent.lexicalPath, candidateLexical) ||
+      candidateLexical === verifiedParent.lexicalPath
+    ) {
+      throw new Error('Campaign media destination escaped selected folder')
+    }
+    assertPathOutsideProductionProfileInDev(candidateLexical, platform)
+    assertPathOutsideProductionProfileInDev(join(verifiedParent.realPath, candidateName), platform)
+
+    try {
+      await fsOps.lstat(candidateLexical)
+      // Entry already exists (directory, file, or link) — advance to keep collision-safe.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return {
+          campaignId: validatedId,
+          parentDir: verifiedParent.lexicalPath,
+          parentRealPath: verifiedParent.realPath,
+          baseDirName,
+          plannedDirPath: candidateLexical,
+        }
+      }
+      throw error
+    }
+  }
+
+  throw new Error('Too many existing campaign folders in the selected destination')
+}
+
+async function allocateExclusiveCustomCampaignDir(
+  authorized: AuthorizedCollectDestination,
+  fsOps: CollectMediaFsOps,
+  platform: NodeJS.Platform,
+): Promise<{ dirName: string; lexicalPath: string; realPath: string }> {
+  const verifiedParent = await verifyCustomParentDirectory(
+    authorized.parentDir,
+    authorized.parentRealPath,
+    fsOps,
+    platform,
+  )
+
+  for (let index = 1; index <= MAX_DESTINATION_ATTEMPTS; index += 1) {
+    const candidateName =
+      index === 1 ? authorized.baseDirName : `${authorized.baseDirName}-${index}`
+    if (!isSafeManagedSegment(candidateName)) {
+      throw new Error('Unsafe campaign media directory name')
+    }
+    const candidateLexical = join(verifiedParent.lexicalPath, candidateName)
+    if (
+      !isInside(verifiedParent.lexicalPath, candidateLexical) ||
+      candidateLexical === verifiedParent.lexicalPath
+    ) {
+      throw new Error('Campaign media destination escaped selected folder')
+    }
+    assertPathOutsideProductionProfileInDev(candidateLexical, platform)
+    assertPathOutsideProductionProfileInDev(join(verifiedParent.realPath, candidateName), platform)
+
+    try {
+      // Exclusive directory creation (no `{ recursive: true }`) ensures an
+      // existing file, directory, or symlink/junction is never overwritten.
+      await fsOps.mkdir(candidateLexical)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        continue
+      }
+      throw error
+    }
+
+    const createdStats = await fsOps.lstat(candidateLexical)
+    if (createdStats.isSymbolicLink() || !createdStats.isDirectory()) {
+      throw new Error('Created campaign media directory is not a valid directory')
+    }
+    const createdReal = await fsOps.realpath(candidateLexical)
+    if (
+      !isInside(verifiedParent.realPath, createdReal) ||
+      createdReal === verifiedParent.realPath
+    ) {
+      throw new Error('Resolved campaign media directory escaped selected folder')
+    }
+    assertPathOutsideProductionProfileInDev(createdReal, platform)
+
+    return {
+      dirName: candidateName,
+      lexicalPath: candidateLexical,
+      realPath: createdReal,
+    }
+  }
+
+  throw new Error('Too many existing campaign folders in the selected destination')
+}
 
 /**
  * Validate a `campaign:collect-media` IPC request identifier.
@@ -405,21 +651,55 @@ function sameFileIdentity(a: OwnedFileIdentity, b: OwnedFileIdentity): boolean {
  * Residual OS limitation: Node.js userland cannot combine path revalidation
  * and unlink into a single kernel-atomic `unlinkat` call.
  */
+interface CollectChainTarget {
+  rootDir: string
+  baseSegments: string[]
+  expectedRootRealPath?: string
+  mode: 'managed' | 'custom'
+  platform: NodeJS.Platform
+}
+
+async function verifyCollectTypeDir(
+  target: CollectChainTarget,
+  mediaType: CampaignMediaType,
+  ensure: boolean,
+  fsOps: CollectMediaFsOps,
+): Promise<{ lexicalPath: string; realPath: string } | null> {
+  if (target.mode === 'custom' && target.expectedRootRealPath !== undefined) {
+    await verifyCustomParentDirectory(
+      target.rootDir,
+      target.expectedRootRealPath,
+      fsOps,
+      target.platform,
+    )
+  }
+
+  const subdir = mediaSubdirForMode(mediaType, target.mode)
+  const verified = await verifyManagedDirectoryChain(
+    target.rootDir,
+    [...target.baseSegments, subdir],
+    ensure,
+    fsOps,
+  )
+  if (!verified) return null
+
+  if (target.mode === 'custom') {
+    assertPathOutsideProductionProfileInDev(verified.lexicalPath, target.platform)
+    assertPathOutsideProductionProfileInDev(verified.realPath, target.platform)
+  }
+
+  return verified
+}
+
 async function safeRemoveOwnedPartialFile(
-  userDataDir: string,
-  campaignId: string,
+  target: CollectChainTarget,
   mediaType: CampaignMediaType,
   destination: string,
   expectedIdentity: OwnedFileIdentity,
   fsOps: CollectMediaFsOps,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   try {
-    const reverifiedTypeDir = await verifyManagedDirectoryChain(
-      userDataDir,
-      ['ambora-data', 'campaigns', campaignId, 'media', mediaType],
-      false,
-      fsOps,
-    )
+    const reverifiedTypeDir = await verifyCollectTypeDir(target, mediaType, false, fsOps)
     if (!reverifiedTypeDir) {
       return { ok: false, reason: 'Managed media directory could not be reverified for cleanup' }
     }
@@ -473,8 +753,7 @@ async function safeRemoveOwnedPartialFile(
 
 async function copyExclusiveWithProgress(
   sourcePath: string,
-  userDataDir: string,
-  campaignId: string,
+  target: CollectChainTarget,
   mediaType: CampaignMediaType,
   safeBaseName: string,
   fsOps: CollectMediaFsOps,
@@ -489,12 +768,7 @@ async function copyExclusiveWithProgress(
   let nextIndex = 1
 
   for (let retry = 0; retry < MAX_EXCLUSIVE_OPEN_RETRIES; retry += 1) {
-    const verifiedTypeDir = await verifyManagedDirectoryChain(
-      userDataDir,
-      ['ambora-data', 'campaigns', campaignId, 'media', mediaType],
-      true,
-      fsOps,
-    )
+    const verifiedTypeDir = await verifyCollectTypeDir(target, mediaType, true, fsOps)
     if (!verifiedTypeDir) {
       throw new Error('Could not verify managed media directory')
     }
@@ -566,8 +840,7 @@ async function copyExclusiveWithProgress(
       await handle.close().catch(() => undefined)
       if (containmentAndOwnershipVerified && ownedIdentity) {
         const cleanup = await safeRemoveOwnedPartialFile(
-          userDataDir,
-          campaignId,
+          target,
           mediaType,
           destination,
           ownedIdentity,
@@ -590,10 +863,14 @@ export async function collectCampaignMedia(
   campaign: Campaign,
   onProgress?: (progress: CollectMediaProgress) => void,
   fsOpsOverride?: Partial<CollectMediaFsOps>,
+  internalOptions?: CollectCampaignMediaInternalOptions,
 ): Promise<CollectCampaignMediaResult> {
   const fsOps: CollectMediaFsOps = fsOpsOverride
     ? { ...DEFAULT_FS_OPS, ...fsOpsOverride }
     : DEFAULT_FS_OPS
+  const platform = internalOptions?.platform ?? process.platform
+  const customDestination = internalOptions?.customDestination
+
   // Validate campaign ID first so callers receive the explicit `Invalid campaign id`
   // error when a campaign ID attempts path traversal or uses unsafe Windows names.
   const rawId =
@@ -603,6 +880,18 @@ export async function collectCampaignMedia(
   const validatedCampaign = validateSingleCampaign(campaign)
   if (!validatedCampaign.ok) {
     throw new Error(`Invalid campaign data: ${validatedCampaign.error}`)
+  }
+
+  if (customDestination) {
+    if (customDestination.campaignId !== campaignId) {
+      throw new Error('Custom collect destination does not match campaign')
+    }
+    await verifyCustomParentDirectory(
+      customDestination.parentDir,
+      customDestination.parentRealPath,
+      fsOps,
+      platform,
+    )
   }
 
   const userDataDir = resolve(app.getPath('userData'))
@@ -622,8 +911,12 @@ export async function collectCampaignMedia(
 
   activeCampaignCollects.add(lockKey)
   try {
-    const mediaDir = join(campaignDir, 'media')
-    const result: Omit<CollectCampaignMediaResult, 'finalProgress'> = {
+    const managedMediaDir = join(campaignDir, 'media')
+    let actualDestinationPath = customDestination
+      ? customDestination.plannedDirPath
+      : managedMediaDir
+
+    const result: Omit<CollectCampaignMediaResult, 'finalProgress' | 'destinationPath'> = {
       copiedFiles: 0,
       skippedFiles: 0,
       copiedBytes: 0,
@@ -662,7 +955,7 @@ export async function collectCampaignMedia(
 
     for (const { mediaType, localFilePath } of uniqueReferences) {
       try {
-        const validatedPathResult = validateLocalAudioPath(localFilePath)
+        const validatedPathResult = validateLocalAudioPath(localFilePath, platform)
         if (!validatedPathResult.ok) {
           result.failures.push({
             sourcePath: localFilePath,
@@ -673,16 +966,15 @@ export async function collectCampaignMedia(
         }
 
         const validatedPath = validatedPathResult.filePath
-        const typeDir = join(mediaDir, mediaType)
 
-        // Any location below media/ is checked with lstat + realpath so symlinks
-        // or junctions planted inside the managed tree are rejected rather than
-        // trusted as already-managed media.
-        if (isInside(mediaDir, resolve(validatedPath))) {
+        // In default managed mode, any location below media/ is checked with
+        // lstat + realpath so symlinks or junctions planted inside the managed
+        // tree are rejected rather than trusted as already-managed media.
+        if (!customDestination && isInside(managedMediaDir, resolve(validatedPath))) {
           const managedCheck = await verifyAlreadyManagedFile(
             userDataDir,
             campaignId,
-            mediaDir,
+            managedMediaDir,
             validatedPath,
             fsOps,
           )
@@ -713,7 +1005,6 @@ export async function collectCampaignMedia(
           originalPath: localFilePath,
           validatedPath,
           size: sourceStats.size,
-          typeDir,
         })
       } catch (error) {
         result.failures.push({
@@ -742,6 +1033,25 @@ export async function collectCampaignMedia(
     }
     reportProgress()
 
+    let copyTarget: CollectChainTarget = {
+      rootDir: userDataDir,
+      baseSegments: ['ambora-data', 'campaigns', campaignId, 'media'],
+      mode: 'managed',
+      platform,
+    }
+
+    if (customDestination && copyTasks.length > 0) {
+      const allocated = await allocateExclusiveCustomCampaignDir(customDestination, fsOps, platform)
+      actualDestinationPath = allocated.lexicalPath
+      copyTarget = {
+        rootDir: customDestination.parentDir,
+        baseSegments: [allocated.dirName],
+        expectedRootRealPath: customDestination.parentRealPath,
+        mode: 'custom',
+        platform,
+      }
+    }
+
     for (const task of copyTasks) {
       let taskBytes = 0
       try {
@@ -751,8 +1061,7 @@ export async function collectCampaignMedia(
         }
         const destination = await copyExclusiveWithProgress(
           task.validatedPath,
-          userDataDir,
-          campaignId,
+          copyTarget,
           task.mediaType,
           safeBaseName,
           fsOps,
@@ -781,6 +1090,7 @@ export async function collectCampaignMedia(
 
     return {
       ...result,
+      destinationPath: actualDestinationPath,
       finalProgress: {
         completedFiles,
         totalFiles: uniqueReferences.length,

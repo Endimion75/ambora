@@ -7,12 +7,17 @@ import type {
   RemoteCommand,
   RemoteStateMessage,
   RemoteFullState,
+  CollectCampaignMediaOptions,
   CollectCampaignMediaResult,
   CollectMediaProgress,
   ExportCampaignArchiveOptions,
   ExportCampaignArchiveResult,
   ImportCampaignArchiveResult,
   InspectedCampaignImport,
+  PickAudioFilesOptions,
+  PickAudioFolderResult,
+  PickedCollectDestination,
+  ShowAudioInFolderResult,
   UpdateStatus,
   RemoteClientInfo,
 } from '../shared/types'
@@ -28,6 +33,9 @@ interface AmboraAPI {
   getLufs(filePath: string, requestId: string): Promise<LufsAnalyzeResult>
   cancelLufs(requestId: string): void
   probeAudioFile(filePath: string): Promise<AudioProbeResult>
+  showAudioInFolder(filePath: string): Promise<ShowAudioInFolderResult>
+  pickAudioFiles(options?: PickAudioFilesOptions): Promise<string[] | null>
+  pickAudioFolder(): Promise<PickAudioFolderResult | null>
   getAppVersion(): Promise<string>
   exportCampaign(json: string, suggestedName: string): Promise<boolean>
   importCampaign(): Promise<string | null>
@@ -44,9 +52,15 @@ interface AmboraAPI {
   discardRestoredArchive(restoreToken: string): Promise<boolean>
   pickMediaFolder(defaultPath?: string): Promise<string | null>
   checkAudioPaths(paths: string[]): Promise<Record<string, AudioPathCheckEntry>>
+  getCollectMediaDestination(campaignId: string): Promise<string>
+  pickCollectMediaDestination(
+    campaignId: string,
+    campaignName: string,
+  ): Promise<PickedCollectDestination | null>
   collectCampaignMedia(
     campaign: Campaign,
     onProgress: (progress: CollectMediaProgress) => void,
+    options?: CollectCampaignMediaOptions,
   ): Promise<CollectCampaignMediaResult>
   getServerInfo(): Promise<{ port: number; localIP: string; clients: RemoteClientInfo[] }>
   onRemoteCommand(callback: (command: RemoteCommand) => void): () => void

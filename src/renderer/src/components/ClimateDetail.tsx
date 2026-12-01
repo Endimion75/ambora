@@ -34,6 +34,7 @@ import { probeLocalTrack } from '@/audio/probeTrack'
 import type { Campaign, Climate, Track } from '@/lib/types'
 import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import { shouldClearDiagnosticOnProbeSuccess } from '@/lib/mediaAvailability'
 import { isInternalReorderDrag } from '@/lib/reorderItems'
 import { resolveTrackClickAction } from '@/lib/trackPlaybackState'
 import { normalizeRemoteLabel, remoteLabelFallback } from '../../../shared/remoteLabel'
@@ -120,9 +121,9 @@ export function ClimateDetail({
             source: 'probe',
             reason: reason ?? 'File could not be opened',
           })
-        } else if (store.unplayable[track.id]?.source === 'probe') {
-          // File now loads — clear a stale probe flag. Leave playback-sourced
-          // flags (a real runtime failure) in place.
+        } else if (shouldClearDiagnosticOnProbeSuccess(store.unplayable[track.id])) {
+          // File now loads — clear stale probe or missing-file playback flags.
+          // Genuine Chromium-only decode errors stay flagged until playback succeeds.
           store.clearUnplayable(track.id)
         }
       }

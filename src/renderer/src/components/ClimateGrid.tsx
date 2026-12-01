@@ -9,6 +9,7 @@ import { useAudioEngine } from '@/hooks/useAudioEngine'
 import type { Campaign } from '@/lib/types'
 import { toast } from 'sonner'
 import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import { shouldClearDiagnosticOnProbeSuccess } from '@/lib/mediaAvailability'
 import { probeLocalTrack } from '@/audio/probeTrack'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 
@@ -78,7 +79,7 @@ export function ClimateGrid({ campaign }: ClimateGridProps): React.JSX.Element {
             source: 'probe',
             reason: reason ?? 'File could not be opened',
           })
-        } else if (latest.unplayable[asset.id]?.source === 'probe') {
+        } else if (shouldClearDiagnosticOnProbeSuccess(latest.unplayable[asset.id])) {
           latest.clearUnplayable(asset.id)
         }
       }

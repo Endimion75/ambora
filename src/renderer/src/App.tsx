@@ -10,9 +10,10 @@ import { Soundboard } from '@/components/Soundboard'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useRemoteSync } from '@/hooks/useRemoteSync'
 import { useAmbientSync } from '@/hooks/useAmbientSync'
+import { revalidateUnavailableCampaignMedia } from '@/lib/mediaAvailability'
 
 function App(): React.JSX.Element {
-  const { isLoaded, loadCampaigns, getActiveCampaign } = useCampaignStore()
+  const { isLoaded, activeCampaignId, loadCampaigns, getActiveCampaign } = useCampaignStore()
   const activeCampaign = getActiveCampaign()
 
   useEffect(() => {
@@ -37,6 +38,14 @@ function App(): React.JSX.Element {
 
   useRemoteSync()
   useAmbientSync()
+
+  // Revalidate previously unavailable local audio assets when switching to a
+  // campaign so restored folders or reconnected drives clear stale warnings
+  // without re-probing already-healthy assets or interrupting live playback.
+  useEffect(() => {
+    if (!isLoaded || !activeCampaignId) return
+    void revalidateUnavailableCampaignMedia(activeCampaignId)
+  }, [isLoaded, activeCampaignId])
 
   if (!isLoaded) {
     return (

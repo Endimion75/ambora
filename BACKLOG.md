@@ -14,15 +14,18 @@ Deferral does not mean rejection.
 
 ## Planned core functionality
 
-| ID  | Feature                                                    | Priority | Status                                                                                        |
-| --- | ---------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                             |
-| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                           |
-| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                             |
-| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                             |
-| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)   |
-| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                     |
-| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`dev/music-play-once`, 008-B accepted; R1 pending check) |
+| ID  | Feature                                                    | Priority | Status                                                                                       |
+| --- | ---------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------- |
+| F03 | Save, load and reset climate variations (Ambience presets) | High     | Implemented - Task 005 (manual acceptance passed)                                            |
+| F20 | Individual music track enable/disable toggles              | High     | Implemented - Task 005-B (manual acceptance passed)                                          |
+| F06 | Sequential ambient playback mode                           | High     | Implemented - Task 006 (manual acceptance passed)                                            |
+| F07 | Ambient clip reordering                                    | High     | Implemented - Task 006 (manual acceptance passed)                                            |
+| F04 | Portable campaign backup including audio assets            | High     | Implemented - Task 007 (`3a8768a`, manual acceptance passed; R1 review corrections applied)  |
+| F05 | Soundboard background ducking                              | High     | Implemented - Task 008-A / 008-A-R1 (`b34ec94`, manual acceptance passed)                    |
+| F08 | Music playlist play-once mode                              | Medium   | Implemented - Task 008-B / 008-B-R1 (`3190218`, manual acceptance passed)                    |
+| F09 | Custom Collect Media destination                           | Medium   | Implemented - Task 008-C / 008-C-R1 (`dev/media-management`, 008-C passed; R1 pending check) |
+| F11 | Show audio file in Explorer                                | Medium   | Implemented - Task 008-C / 008-C-R1 (`dev/media-management`, 008-C passed; R1 pending check) |
+| F12 | Remember last audio picker directory                       | Medium   | Implemented - Task 008-C / 008-C-R1 (`dev/media-management`, 008-C passed; R1 pending check) |
 
 ## Deferred functionality
 
@@ -30,10 +33,7 @@ Deferral does not mean rejection.
 | --- | ----------------------------------------- | -------- | ------------------------------------------------------- |
 | F01 | Live individual ambient layer volume      | Medium   | Deferred in favour of named ambience presets (Task 005) |
 | F02 | Live interval and probability adjustments | Medium   | Deferred in favour of named ambience presets (Task 005) |
-| F09 | Custom Collect Media destination          | Medium   | Elettrico mixer branch                                  |
 | F10 | Campaign search and keyboard shortcut     | Medium   | Elettrico mixer branch, d957bda                         |
-| F11 | Show audio file in Explorer               | Medium   | Elettrico climate controls branch                       |
-| F12 | Remember last file picker directory       | Medium   | Elettrico mixer branch                                  |
 | F13 | YouTube audio level metering              | Medium   | Investigate existing AGC mechanism                      |
 | F14 | Reset saved positions confirmation        | Low      | Small usability improvement                             |
 | F15 | Campaign loading and probing indicators   | Low      | Elettrico climate controls branch                       |
@@ -115,6 +115,40 @@ persistent per-climate `musicTrackOrder` (`'sequential' | 'shuffle'`, defaulting
 to `'shuffle'`, editable beside `Playback` in `ClimateDetail`) and updated
 individual music track row buttons to toggle Play / Pause / Resume with
 conventional icons and a separate animated playing indicator.
+
+### F09 / F11 / F12 - Media management improvements
+
+Implemented in Task 008-C (`dev/media-management`, selectively adapted from
+Elettrico's `elettrico/feature/general-controls-and-mixer`, commit `a95054d`,
+and `elettrico/feature/climate-card-controls`):
+
+- **F09 (Custom Collect Media destination)**: Extended the Collect Media dialog
+  with `Ambora managed folder` (default) and `Choose destination folder`
+  options, backed by a native main-process directory picker, opaque single-use
+  destination authorization tokens, collision-safe dedicated campaign folders
+  with `music`, `ambient`, and `soundboard` subdirectories, full containment
+  and ownership safeguards, dev/prod profile isolation, pre-collection and
+  summary path display, and no-op cancellation.
+- **F11 (Show audio file in Explorer)**: Added unobtrusive `Show in folder`
+  actions for local music tracks (excluded for YouTube tracks), ambient clips,
+  and soundboard sounds via a guarded `audio:show-in-folder` IPC handler using
+  `shell.showItemInFolder()` after strict local-audio path and regular-file
+  validation, with graceful missing-file handling and preserved relink flow.
+- **F12 (Remember last audio picker directory)**: Replaced browser `<input>`
+  pickers with guarded native audio file/folder pickers persisted in
+  `<userData>/ambora-data/last-audio-directory.txt` inside the isolated profile
+  (excluded from campaign exports/backups and untouched by cancellation or
+  import/export/collect dialogs), applied consistently across music, ambient
+  clips, soundboard add/relink, and bounded recursive soundboard folder import
+  with directory-link safety and preserved drag-and-drop.
+- **Task 008-C-R1 (Media availability recovery)**: Added automatic
+  revalidation of previously unavailable local audio assets on campaign switch
+  and an explicit **Refresh media availability** campaign menu action with
+  concise result feedback, clearing stale probe and missing-file playback
+  diagnostics plus `AudioEngine.failedTrackIds` without interrupting live
+  playback or modifying campaign paths, while preserving warnings for genuinely
+  missing, inaccessible, or decode-unplayable files and keeping desktop and
+  phone remote indicators synchronized.
 
 ### F13 - YouTube metering
 

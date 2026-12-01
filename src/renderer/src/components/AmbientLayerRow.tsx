@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FolderOpen,
   GripVertical,
   Play,
   Plus,
@@ -11,6 +12,7 @@ import {
   Trash2,
   Waves,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { WheelSlider } from '@/components/WheelSlider'
@@ -27,7 +29,7 @@ import { useAudioStore } from '@/store/audioStore'
 import { useCampaignStore } from '@/store/campaignStore'
 import { useDiagnosticsStore } from '@/store/diagnosticsStore'
 import { useInlineEdit } from '@/hooks/useInlineEdit'
-import { ACCEPTED_AUDIO, AMBIENT_DEFAULTS } from '@/lib/constants'
+import { AMBIENT_DEFAULTS } from '@/lib/constants'
 import { parseDelaySec } from '@/lib/parseDelaySec'
 import {
   AMBIENT_CLIP_DRAG_TYPE,
@@ -36,8 +38,9 @@ import {
   reorderItemIds,
   type DropPosition,
 } from '@/lib/reorderItems'
+import { revealAudioInFolder } from '@/lib/showAudioInFolder'
 import { cn, formatDuration } from '@/lib/utils'
-import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import { validateLocalAudioFile, validateLocalAudioFilePath } from '@/lib/validateLocalAudio'
 import type {
   AmbientClip,
   AmbientClipOrder,
@@ -137,7 +140,6 @@ export function AmbientLayerRow({
   } | null>(null)
   const [delayDrafts, setDelayDrafts] = useState<Partial<Record<DelayField, string>>>({})
   const [focusedDelay, setFocusedDelay] = useState<DelayField | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
   const pendingClipFocusRef = useRef<{
     clipId: string
     orderFingerprint: string
@@ -233,6 +235,32 @@ export function AmbientLayerRow({
   function handleDelete(): void {
     if (isAuditioning) AmbientEngine.getInstance().stopAudition()
     deleteAmbientLayer(campaignId, climateId, layer.id)
+  }
+
+  async function handlePickClips(): Promise<void> {
+    try {
+      const filePaths = await window.api.pickAudioFiles({ multiple: true })
+      if (!filePaths) return
+      if (filePaths.length === 0) {
+        toast.error('No supported audio files found')
+        return
+      }
+      const added: Omit<AmbientClip, 'id' | 'order'>[] = []
+      for (const filePath of filePaths) {
+        const validated = await validateLocalAudioFilePath(filePath)
+        if (!validated) continue
+        added.push({
+          title: validated.title,
+          localFilePath: validated.localFilePath,
+          duration: validated.duration,
+        })
+      }
+      if (added.length > 0) {
+        addAmbientClips(campaignId, climateId, layer.id, added)
+      }
+    } catch {
+      toast.error('Could not open audio file picker')
+    }
   }
 
   async function handleFiles(files: FileList | File[] | null): Promise<void> {
@@ -636,7 +664,7 @@ export function AmbientLayerRow({
               <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-text-tertiary">
                 Clips ({clips.length})
               </span>
-              <Button variant="ghost" size="xs" onClick={() => fileInputRef.current?.click()}>
+              <Button variant="ghost" size="xs" onClick={() => void handlePickClips()}>
                 <Plus className="size-3" />
                 Add Clips
               </Button>
@@ -780,6 +808,18 @@ export function AmbientLayerRow({
                         <span className="shrink-0 text-[11px] text-text-tertiary">
                           {formatDuration(clip.duration)}
                         </span>
+                        {clip.localFilePath && (
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
+                            className="shrink-0 text-text-tertiary opacity-60 transition-opacity hover:text-text-primary group-hover:opacity-100 focus-visible:opacity-100"
+                            onClick={() => void revealAudioInFolder(clip.localFilePath)}
+                            title="Show in folder"
+                            aria-label={`Show ${clip.title} in folder`}
+                          >
+                            <FolderOpen className="size-3" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon-xs"
@@ -797,15 +837,6 @@ export function AmbientLayerRow({
                 </div>
               )}
             </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={ACCEPTED_AUDIO}
-              multiple
-              className="hidden"
-              onChange={(e) => void handleFiles(e.target.files)}
-            />
           </div>
         </div>
       )}

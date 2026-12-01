@@ -7,7 +7,7 @@
 
 ## 2. Development Environment & Branch
 
-- **Active Branch**: `dev/music-play-once` (branched from `b34ec94` after Task 008-A / 008-A-R1 manual acceptance)
+- **Active Branch**: `dev/media-management` (branched from `3190218` after Task 008-B / 008-B-R1 manual acceptance)
 - **Toolchain**:
   - Node.js `22.23.5`
   - npm `10.9.9`
@@ -830,6 +830,60 @@ Remaining limitations:
   - `npm run build`: **Pass** (`out/main/index.js` `280.63 kB`, `out/preload/index.js` `5.31 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
 - **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
   - Verify per-climate `Track order` (`In order` / `Shuffle`) across climate switches, live order changes during Play once, active-track row Play/Pause/Resume toggling + separate animated equalizer indicator, absence of global Shuffle on desktop and remote, and persistence/export/import round trips in `ambora-dev`.
+
+### Task 008-B & 008-B-R1 — Runtime Acceptance (2026-12-01)
+
+- All fourteen manual acceptance checks and 495 automated tests passed at checkpoint `3190218`.
+
+### Task 008-C — Media Management Improvements (F09, F11, F12) (2026-12-01)
+
+- **Scope & attribution (`dev/media-management`, from `3190218`)**:
+  - Implemented backlog items `F09` (Custom Collect Media destination), `F11` (Show audio file in Explorer), and `F12` (Remember last audio picker directory), selectively adapted from community contributions by **Elettrico** (`elettrico/feature/general-controls-and-mixer`, including commit `a95054d`, and `elettrico/feature/climate-card-controls`) without merging contributor branches or adopting unguarded IPC handlers.
+  - Preserved all Task 001–008-B safeguards, zero new npm dependencies, development profile isolation, portable backup/restore semantics, and `sandbox: true` / `contextIsolation: true` / `nodeIntegration: false` preload discipline.
+- **Key changes**:
+  - **F09 — Custom Collect Media destination (`src/main/collectCampaignMedia.ts`, `src/main/profile.ts`, `src/main/index.ts`, `src/preload/index.ts`, `src/preload/index.d.ts`, `src/shared/types.ts`, `src/renderer/src/store/campaignStore.ts`, `src/renderer/src/components/CollectMediaDialog.tsx`, `src/renderer/src/components/Sidebar.tsx`)**:
+    - Extended the Collect Media dialog (extracted into `CollectMediaDialog.tsx`) with two destination options: **Ambora managed folder** (existing default) and **Choose destination folder**.
+    - Added guarded `campaign:get-collect-destination` (previews default managed path) and `campaign:pick-collect-destination` (opens native main-process directory picker, validates the parent directory via `lstat`/`realpath` and dev/prod profile isolation via `assertPathOutsideProductionProfileInDev()`, computes a collision-safe dedicated campaign folder name `<Sanitized Campaign> - Media`, and mints an opaque single-use `destinationToken` bound to the campaign ID and verified parent `realpath`).
+    - Extended `campaign:collect-media` to accept only an optional `{ destinationToken }` (rejecting unrestricted renderer-supplied destination paths, forged/expired/replayed tokens, and cross-campaign tokens), creating the dedicated folder atomically (`mkdir` without `recursive`, retrying `-2`, `-3`, … on `EEXIST`), organizing copies under `music`, `ambient`, and `soundboard` subdirectories (retaining `music`/`ambient`/`sfx` in default managed mode), and reusing exclusive file creation (`O_EXCL | O_NOFOLLOW`), containment verification, `dev`/`ino` ownership verification, safe partial-file cleanup, duplicate-source deduplication, partial-failure reporting, playback continuity (`AmbientEngine.remapLocalPaths`), and actual `destinationPath` display before collection and in the completion summary.
+    - Cancellation leaves campaign references untouched and creates no files or directories (nor are empty directories created when zero copyable local files exist).
+  - **F11 — Show audio file in Explorer (`src/main/showAudioInFolder.ts`, `src/main/index.ts`, `src/renderer/src/lib/showAudioInFolder.ts`, `src/renderer/src/components/TrackListItem.tsx`, `src/renderer/src/components/AmbientLayerRow.tsx`, `src/renderer/src/components/Soundboard.tsx`)**:
+    - Added narrowly scoped, guarded `audio:show-in-folder` IPC handler invoking Electron's `shell.showItemInFolder()` only after `validateLocalAudioPath()` passes and filesystem verification confirms an existing regular file (and, if symlinked, confirms the resolved target is also a regular file matching `validateLocalAudioPath()`). Introduced no generic shell execution or external URL opening capability.
+    - Added unobtrusive `Show in folder` (`FolderOpen`) actions on local music tracks (omitted for YouTube tracks), ambient clips, and soundboard sounds (preserving `<RelinkSoundWarning>` and relink functionality), reporting missing/inaccessible files cleanly via toast notifications.
+  - **F12 — Remember last audio picker directory (`src/main/audioPicker.ts`, `src/main/index.ts`, `src/renderer/src/lib/validateLocalAudio.ts`, `src/renderer/src/components/AddTrackDialog.tsx`, `src/renderer/src/components/AmbientLayerRow.tsx`, `src/renderer/src/components/Soundboard.tsx`)**:
+    - Implemented guarded native audio pickers (`audio:pick-files`, `audio:pick-folder`) backed by lazily resolved `<userData>/ambora-data/last-audio-directory.txt` inside the isolated application profile (excluded from `.ambora` exports and `.ambora.zip` backups, and never overwritten by campaign import/export, media relocation, custom Collect Media destination selection, or dialog cancellation).
+    - Applied consistently across music (`AddTrackDialog`), ambient clips (`AmbientLayerRow`), soundboard file selection, soundboard single-file relinking (`RelinkSoundWarning`), and soundboard recursive folder import (`Add folder`), using the existing `SUPPORTED_AUDIO_EXTENSIONS` policy, preserving multiple-file selection and drag-and-drop, falling back cleanly to existing OS `music` → `home` directories when the remembered folder is unavailable, and enforcing bounded recursive folder enumeration (`maxDepth: 16`, `maxEntriesVisited: 10_000`, `maxFiles: 500`), local-path validation, and symlink/junction skipping + realpath containment.
+- **Automated verification (Task 008-C)**:
+  - Added `tests/unit/mediaManagement.test.ts` (13 tests) and expanded `tests/unit/preloadBridge.test.ts` (+5 API key assertions & custom destination token forwarding) and `tests/unit/startupBootstrap.test.ts` (+5 guarded IPC channels & 1 end-to-end token-binding/rejection test).
+  - `npm run test`: **52 files, 509 passed** (+14 new tests over `3190218`'s 495).
+  - `npm run typecheck`: **Pass (0 errors)** (`tsconfig.node.json` & `tsconfig.web.json`).
+  - ESLint on all 21 touched/new TS/TSX files: **0 errors, 0 warnings**.
+  - `npm run build`: **Pass** (`out/main/index.js` `304.07 kB`, `out/preload/index.js` `5.94 kB` — `require("electron")` only with 32 scoped `window.api` keys, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
+  - Verify live native Electron 45 directory/file dialogs, Windows Explorer `shell.showItemInFolder()` reveal & file selection, custom Collect Media end-to-end collection & playback continuity, cancellation without side effects, remembered audio picker persistence across app restarts, missing-directory fallback, drag-and-drop & recursive Add folder import, and zero writes to the production profile in `ambora-dev`.
+
+### Task 008-C — Runtime Acceptance & Follow-Up Identification (2026-12-01)
+
+- All nine Task 008-C manual acceptance categories passed on `dev/media-management`, including remembered audio picker fallback when its directory is renamed.
+- Owner identified one pre-existing session-diagnostics limitation: renaming a folder containing referenced campaign audio correctly flags missing files, but restoring the original folder name leaves missing-audio indicators stuck until application restart, even when switching campaigns (addressed in Task 008-C-R1).
+
+### Task 008-C-R1 — Media Availability Recovery (2026-12-01)
+
+- **Root causes confirmed**:
+  1. `diagnosticsStore.ts` keeps a session-scoped `probed: Set<string>` checked by `ClimateGrid.tsx`, `ClimateDetail.tsx`, and `Soundboard.tsx`, preventing previously probed assets from being rechecked during the same session even after switching campaigns.
+  2. Probe-success paths in `ClimateGrid.tsx`, `ClimateDetail.tsx`, and `Soundboard.tsx` only cleared `source: 'probe'` diagnostics, leaving missing-file `source: 'playback'` diagnostics (e.g., `Audio error (code 4)` / `Audio file is missing`) stuck even after a file became readable again.
+  3. `AudioEngine.ts` did not clear `unplayable` on successful local track load and retained `failedTrackIds` for the active climate until reactivation/idle.
+- **Changes** (zero new dependencies, zero new IPC channels, zero filesystem watchers, remembered audio picker untouched):
+  - Added `src/renderer/src/lib/mediaAvailability.ts` providing `revalidateUnavailableCampaignMedia()` (rechecks only previously unavailable local music, ambient clips, and soundboard sounds on campaign switch), `refreshCampaignMediaAvailability()` (explicitly rechecks all local assets for a campaign), and `shouldClearDiagnosticOnProbeSuccess()` (clears `probe` diagnostics and missing/access/load `playback` diagnostics while preserving genuine Chromium decode-only failures such as `MEDIA_ERR_DECODE` / `(code 3)` / `EncodingError`). Deduplicates identical paths per pass via existing bounded `probeLocalTrack()`, prevents overlapping manual refreshes, supersedes stale async runs, discards results for assets removed or relinked mid-refresh, and never modifies campaign paths or interrupts live playback.
+  - Updated `src/renderer/src/audio/AudioEngine.ts` to add non-disruptive `clearFailedTrackIds()` and clear `unplayable` / `failedTrackIds` when a track loads successfully.
+  - Wired automatic campaign-switch revalidation of previously unavailable local assets in `src/renderer/src/App.tsx`, added a **Refresh media availability** action with concise toast summary to the campaign menu in `src/renderer/src/components/Sidebar.tsx`, and unified probe-success diagnostic clearing in `ClimateGrid.tsx`, `ClimateDetail.tsx`, and `Soundboard.tsx`. Existing `useRemoteSync.ts` `useDiagnosticsStore` subscriptions automatically synchronize soundboard availability recovery to connected phone remotes.
+- **Automated verification (Task 008-C-R1)**:
+  - Added `tests/unit/mediaAvailability.test.ts` (5 tests covering campaign-switch recovery of missing music/ambient/soundboard assets without re-probing healthy files or mutating paths, explicit full refresh with path deduplication & newly missing detection, desktop `climateAudioIssues` & remote `toRemoteCampaigns` updates, clearing probe/missing-file playback diagnostics while preserving Chromium decode-only failures, overlapping/superseded/relinked async guards, and non-disruptive `AudioEngine.clearFailedTrackIds`).
+  - `npm run test`: **53 files, 514 passed** (+5 new tests over Task 008-C's 509).
+  - `npm run typecheck`: **Pass (0 errors)**.
+  - ESLint on all 8 R1-touched/new TS/TSX files: **0 errors, 0 warnings**.
+  - `npm run build`: **Pass** (`out/main/index.js` `304.07 kB` unchanged, `out/preload/index.js` `5.94 kB` unchanged, renderer clean; only pre-existing `youtube-api.ts` chunk warning).
+- **Remaining runtime verification (pending owner manual acceptance — Electron not launched during task, per Development Lesson 001)**:
+  - Verify renaming and restoring a campaign audio folder within one session clears missing-audio indicators on both campaign switch and manual **Refresh media availability** across desktop cards/lists and connected browser remote without interrupting live playback.
 
 ## Development Lesson 001 - Validate Before Implementing
 

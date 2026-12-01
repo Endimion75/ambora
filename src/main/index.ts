@@ -35,7 +35,16 @@ import {
   type DesktopNavigationPolicy,
   type TrustedIpcEventGuard,
 } from './windowSecurity'
-import { collectCampaignMedia, validateCollectRequestId } from './collectCampaignMedia'
+import {
+  collectCampaignMedia,
+  getDefaultCollectMediaDestination,
+  prepareCustomCollectDestination,
+  validateCollectRequestId,
+  validateManagedCampaignId,
+  type AuthorizedCollectDestination,
+} from './collectCampaignMedia'
+import { showAudioInFolder } from './showAudioInFolder'
+import { pickAudioFiles, pickAudioFolder } from './audioPicker'
 import {
   checkLocalAudioPaths,
   readBoundedImportFile,
@@ -66,11 +75,16 @@ import type {
   AudioPathCheckEntry,
   Campaign,
   CampaignArchiveProgress,
+  CollectCampaignMediaOptions,
   CollectMediaProgress,
   ExportCampaignArchiveOptions,
   ExportCampaignArchiveResult,
   ImportCampaignArchiveResult,
   InspectedCampaignImport,
+  PickAudioFilesOptions,
+  PickAudioFolderResult,
+  PickedCollectDestination,
+  ShowAudioInFolderResult,
 } from '../shared/types'
 
 let mainWindow: BrowserWindow | null = null
@@ -86,6 +100,21 @@ const pendingArchiveImports = new Map<string, string>()
 // final campaign registration + persistence succeeds (or cleanup discards them).
 const MAX_PENDING_ARCHIVE_RESTORES = 16
 const pendingArchiveRestores = new Map<string, OwnedRestoreDirectory>()
+// Opaque single-use tokens binding user-selected custom Collect Media parent
+// folders from native directory dialogs to subsequent collect requests.
+const MAX_PENDING_COLLECT_DESTINATIONS = 16
+const pendingCollectDestinations = new Map<string, AuthorizedCollectDestination>()
+
+function rememberPendingCollectDestination(record: AuthorizedCollectDestination): string {
+  while (pendingCollectDestinations.size >= MAX_PENDING_COLLECT_DESTINATIONS) {
+    const oldest = pendingCollectDestinations.keys().next().value
+    if (oldest === undefined) break
+    pendingCollectDestinations.delete(oldest)
+  }
+  const token = randomUUID()
+  pendingCollectDestinations.set(token, record)
+  return token
+}
 
 function rememberPendingArchiveImport(filePath: string): string {
   while (pendingArchiveImports.size >= MAX_PENDING_ARCHIVE_IMPORTS) {
@@ -284,6 +313,33 @@ function registerIpcHandlers(
     },
   )
 
+  registerGuardedIpcHandle(
+    ipcMain,
+    'audio:show-in-folder',
+    isTrustedIpc,
+    (_event, filePath: string): Promise<ShowAudioInFolderResult> => {
+      return showAudioInFolder(filePath)
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'audio:pick-files',
+    isTrustedIpc,
+    (_event, options?: PickAudioFilesOptions): Promise<string[] | null> => {
+      return pickAudioFiles(options, mainWindow)
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'audio:pick-folder',
+    isTrustedIpc,
+    (): Promise<PickAudioFolderResult | null> => {
+      return pickAudioFolder(mainWindow)
+    },
+  )
+
   registerGuardedIpcHandle(ipcMain, 'app:get-version', isTrustedIpc, () => {
     return app.getVersion()
   })
@@ -324,21 +380,96 @@ function registerIpcHandlers(
 
   registerGuardedIpcHandle(
     ipcMain,
+    'campaign:get-collect-destination',
+    isTrustedIpc,
+    (_event, campaignId: string): string => {
+      return getDefaultCollectMediaDestination(campaignId)
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
+    'campaign:pick-collect-destination',
+    isTrustedIpc,
+    async (
+      _event,
+      campaignId: string,
+      campaignName: string,
+    ): Promise<PickedCollectDestination | null> => {
+      const validatedId = validateManagedCampaignId(campaignId)
+      if (typeof campaignName !== 'string' || campaignName.length > 200) {
+        throw new Error('Invalid campaign name')
+      }
+      const openOptions = {
+        title: 'Choose Collect Media destination',
+        properties: ['openDirectory', 'createDirectory'] as Array<
+          'openDirectory' | 'createDirectory'
+        >,
+      }
+      const { canceled, filePaths } =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, openOptions)
+          : await dialog.showOpenDialog(openOptions)
+      if (canceled || filePaths.length === 0) return null
+
+      const authorized = await prepareCustomCollectDestination(
+        validatedId,
+        campaignName,
+        filePaths[0],
+      )
+      const destinationToken = rememberPendingCollectDestination(authorized)
+      return {
+        destinationToken,
+        parentDir: authorized.parentDir,
+        destinationPath: authorized.plannedDirPath,
+      }
+    },
+  )
+
+  registerGuardedIpcHandle(
+    ipcMain,
     'campaign:collect-media',
     isTrustedIpc,
-    (event, campaign: Campaign, requestId: string) => {
+    (event, campaign: Campaign, requestId: string, options?: CollectCampaignMediaOptions) => {
       const validatedRequestId = validateCollectRequestId(requestId)
       if (!validatedRequestId) {
         throw new Error('Invalid collect-media request id')
       }
-      return collectCampaignMedia(campaign, (progress: CollectMediaProgress) => {
-        if (!event.sender.isDestroyed()) {
-          event.sender.send('campaign:collect-media-progress', {
-            requestId: validatedRequestId,
-            progress,
-          })
+      let customDestination: AuthorizedCollectDestination | undefined
+      if (options !== undefined) {
+        if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+          throw new Error('Invalid collect-media options')
         }
-      })
+        const optionKeys = Object.keys(options)
+        if (optionKeys.some((key) => key !== 'destinationToken')) {
+          throw new Error('Invalid collect-media options')
+        }
+        if (options.destinationToken !== undefined) {
+          const validatedToken = validateCollectRequestId(options.destinationToken)
+          if (!validatedToken) {
+            throw new Error('Invalid collect-media destination token')
+          }
+          const record = pendingCollectDestinations.get(validatedToken)
+          if (!record) {
+            throw new Error('Collect destination expired — please choose the folder again')
+          }
+          pendingCollectDestinations.delete(validatedToken)
+          customDestination = record
+        }
+      }
+      return collectCampaignMedia(
+        campaign,
+        (progress: CollectMediaProgress) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('campaign:collect-media-progress', {
+              requestId: validatedRequestId,
+              progress,
+            })
+          }
+        },
+        undefined,
+        customDestination ? { customDestination } : undefined,
+      )
     },
   )
 

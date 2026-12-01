@@ -223,13 +223,46 @@ export interface CollectMediaProgress {
   failures: CollectMediaFailure[]
 }
 
+export interface CollectCampaignMediaOptions {
+  /**
+   * Opaque single-use authorization token returned by the main-process native
+   * destination picker (`campaign:pick-collect-destination`). Omit to collect
+   * into Ambora's default managed campaign media folder.
+   */
+  destinationToken?: string
+}
+
+export interface PickedCollectDestination {
+  destinationToken: string
+  parentDir: string
+  destinationPath: string
+}
+
 export interface CollectCampaignMediaResult {
   copiedFiles: number
   skippedFiles: number
   copiedBytes: number
   failures: CollectMediaFailure[]
   pathUpdates: CollectMediaPathUpdate[]
+  /** Actual campaign media directory where files were collected (or targeted). */
+  destinationPath: string
   finalProgress: CollectMediaProgress
+}
+
+export interface ShowAudioInFolderResult {
+  ok: boolean
+  reason?: string
+}
+
+export interface PickAudioFilesOptions {
+  /** Allow selecting multiple audio files at once (defaults to true). */
+  multiple?: boolean
+}
+
+export interface PickAudioFolderResult {
+  folderPath: string
+  filePaths: string[]
+  truncated: boolean
 }
 
 export interface ArchiveMissingFile {

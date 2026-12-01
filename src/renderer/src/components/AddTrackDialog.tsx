@@ -1,5 +1,6 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import { Upload } from 'lucide-react'
+import { toast } from 'sonner'
 import {
   Dialog,
   DialogContent,
@@ -12,9 +13,8 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import type { Track } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { validateLocalAudioFile } from '@/lib/validateLocalAudio'
+import { validateLocalAudioFile, validateLocalAudioFilePath } from '@/lib/validateLocalAudio'
 import { parseYouTubeVideoId } from '../../../shared/youtubeUrl'
-import { ACCEPTED_AUDIO } from '@/lib/constants'
 
 interface AddTrackDialogProps {
   open: boolean
@@ -35,7 +35,6 @@ export function AddTrackDialog({
   const [isDragOver, setIsDragOver] = useState(false)
   const [fetchedTitle, setFetchedTitle] = useState<string | null>(null)
   const [isFetchingTitle, setIsFetchingTitle] = useState(false)
-  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const videoId = extractVideoId(youtubeUrl)
   const isValidYoutube = videoId !== null
@@ -83,6 +82,38 @@ export function AddTrackDialog({
     onOpenChange(false)
   }
 
+  async function handlePickedPaths(filePaths: string[] | null): Promise<void> {
+    if (!filePaths) return
+    if (filePaths.length === 0) {
+      toast.error('No supported audio files found')
+      return
+    }
+    let added = 0
+    for (const filePath of filePaths) {
+      const validated = await validateLocalAudioFilePath(filePath)
+      if (!validated) continue
+      onAddTrack({
+        source: 'local',
+        title: validated.title,
+        localFilePath: validated.localFilePath,
+        duration: validated.duration,
+      })
+      added++
+    }
+    if (added > 0) {
+      onOpenChange(false)
+    }
+  }
+
+  async function handleBrowseLocalFiles(): Promise<void> {
+    try {
+      const filePaths = await window.api.pickAudioFiles({ multiple: true })
+      await handlePickedPaths(filePaths)
+    } catch {
+      toast.error('Could not open audio file picker')
+    }
+  }
+
   async function handleFiles(files: FileList | null): Promise<void> {
     if (!files) return
     let added = 0
@@ -105,7 +136,7 @@ export function AddTrackDialog({
   function handleDrop(e: React.DragEvent): void {
     e.preventDefault()
     setIsDragOver(false)
-    handleFiles(e.dataTransfer.files)
+    void handleFiles(e.dataTransfer.files)
   }
 
   return (
@@ -157,7 +188,7 @@ export function AddTrackDialog({
                   ? 'border-accent bg-accent-muted'
                   : 'border-border hover:border-text-tertiary',
               )}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => void handleBrowseLocalFiles()}
               onDragOver={(e) => {
                 e.preventDefault()
                 setIsDragOver(true)
@@ -169,16 +200,8 @@ export function AddTrackDialog({
               <span className="text-[13px] text-text-secondary">
                 Drop audio files here or click to browse
               </span>
-              <span className="text-[11px] text-text-tertiary">MP3, WAV, OGG, FLAC</span>
+              <span className="text-[11px] text-text-tertiary">MP3, WAV, OGG, FLAC, M4A, OPUS</span>
             </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={ACCEPTED_AUDIO}
-              multiple
-              className="hidden"
-              onChange={(e) => handleFiles(e.target.files)}
-            />
           </TabsContent>
         </Tabs>
       </DialogContent>
