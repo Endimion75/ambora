@@ -7,6 +7,7 @@ const {
   events,
   pathStore,
   browserWindowOptions,
+  windowEventHandlers,
   ipcHandleMap,
   ipcOnMap,
   appEventHandlers,
@@ -26,6 +27,7 @@ const {
   const events: string[] = []
   const pathStore = new Map<string, string>()
   const browserWindowOptions: Array<Record<string, unknown>> = []
+  const windowEventHandlers = new Map<string, (...args: unknown[]) => void>()
   const ipcHandleMap = new Map<string, (...args: unknown[]) => unknown>()
   const ipcOnMap = new Map<string, (...args: unknown[]) => void>()
   const appEventHandlers = new Map<string, (...args: unknown[]) => void>()
@@ -34,10 +36,19 @@ const {
     ok: true as boolean,
     error: undefined as string | undefined,
   }))
+  let appName = 'ambora-personal'
 
   const mockApp = {
     isPackaged: false,
     isReady: vi.fn(() => false),
+    getName: vi.fn(() => appName),
+    setName: vi.fn((next: string) => {
+      appName = next
+      events.push(`setName:${next}`)
+    }),
+    setAppUserModelId: vi.fn((id: string) => {
+      events.push(`setAppUserModelId:${id}`)
+    }),
     getPath: vi.fn((name: string) => {
       events.push(`getPath:${name}`)
       return pathStore.get(name) ?? ''
@@ -60,7 +71,7 @@ const {
       events.push(`exit:${code}`)
     }),
     quit: vi.fn(),
-    getVersion: vi.fn(() => '0.10.0'),
+    getVersion: vi.fn(() => '0.10.0-personal.1'),
   }
 
   const mockProtocol = {
@@ -95,6 +106,7 @@ const {
     events,
     pathStore,
     browserWindowOptions,
+    windowEventHandlers,
     ipcHandleMap,
     ipcOnMap,
     appEventHandlers,
@@ -141,7 +153,9 @@ vi.mock('electron', () => ({
       events.push('BrowserWindow:new')
       browserWindowOptions.push(options)
     }
-    on = vi.fn()
+    on = vi.fn((event: string, listener?: (...args: unknown[]) => void) => {
+      if (listener) windowEventHandlers.set(event, listener)
+    })
     show = vi.fn()
     loadURL = vi.fn((url: string) => {
       events.push(`BrowserWindow:loadURL:${url}`)
@@ -247,6 +261,7 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     vi.resetModules()
     events.length = 0
     browserWindowOptions.length = 0
+    windowEventHandlers.clear()
     ipcHandleMap.clear()
     ipcOnMap.clear()
     appEventHandlers.clear()
@@ -307,26 +322,63 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     expect(mockApp.whenReady).not.toHaveBeenCalled()
     expect(mockApp.on).not.toHaveBeenCalled()
     expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('refusing to start without isolated development profile'),
+      expect.stringContaining('refusing to start without isolated runtime profile'),
       expect.any(Error),
     )
   })
 
-  it('preserves packaged production startup without modifying profile paths', async () => {
+  it('isolates packaged production startup under ambora-personal before registering protocols or awaiting ready', async () => {
     mockApp.isPackaged = true
+    mockApp.whenReady.mockImplementationOnce(() => {
+      events.push('whenReady')
+      return Promise.resolve()
+    })
+
+    await import('../../src/main/index')
+    await new Promise<void>((resolveTick) => setImmediate(resolveTick))
+
+    const setNameIdx = events.indexOf('setName:Ambora Personal')
+    const setUserIdx = events.indexOf('setPath:userData')
+    const setSessionIdx = events.indexOf('setPath:sessionData')
+    const protocolIdx = events.indexOf('registerSchemesAsPrivileged')
+    const readyIdx = events.indexOf('whenReady')
+
+    expect(setNameIdx).toBeGreaterThan(-1)
+    expect(setUserIdx).toBeGreaterThan(setNameIdx)
+    expect(setSessionIdx).toBeGreaterThan(setUserIdx)
+    expect(protocolIdx).toBeGreaterThan(setSessionIdx)
+    expect(readyIdx).toBeGreaterThan(protocolIdx)
+    expect(mockApp.exit).not.toHaveBeenCalled()
+    expect(existsSync(join(fakeAppData, 'ambora-dev'))).toBe(false)
+    expect(existsSync(join(fakeAppData, 'Ambora'))).toBe(false)
+    expect(pathStore.get('userData')).toBe(resolve(join(fakeAppData, 'ambora-personal')))
+    expect(pathStore.get('sessionData')).toBe(
+      resolve(join(fakeAppData, 'ambora-personal', 'session-data')),
+    )
+
+    if (process.platform === 'win32') {
+      expect(mockApp.setAppUserModelId).toHaveBeenCalledWith('io.github.endimion75.ambora')
+    }
+    expect(browserWindowOptions).toHaveLength(1)
+    expect(browserWindowOptions[0].title).toBe('Ambora Personal v0.10.0-personal.1')
+
+    const preventDefault = vi.fn()
+    windowEventHandlers.get('page-title-updated')?.({ preventDefault })
+    expect(preventDefault).toHaveBeenCalledOnce()
+  })
+
+  it('fails closed in packaged production when ambora-personal profile isolation cannot be guaranteed', async () => {
+    mockApp.isPackaged = true
+    writeFileSync(join(fakeAppData, 'ambora-personal'), 'blocking-file', 'utf-8')
 
     await import('../../src/main/index')
 
+    expect(mockApp.exit).toHaveBeenCalledOnce()
+    expect(mockApp.exit).toHaveBeenCalledWith(1)
     expect(mockApp.setPath).not.toHaveBeenCalled()
-    expect(mockApp.getPath).not.toHaveBeenCalled()
-    expect(mockApp.exit).not.toHaveBeenCalled()
-    expect(existsSync(join(fakeAppData, 'ambora-dev'))).toBe(false)
-    expect(events).toEqual([
-      'registerSchemesAsPrivileged',
-      'whenReady',
-      'on:before-quit',
-      'on:window-all-closed',
-    ])
+    expect(mockProtocol.registerSchemesAsPrivileged).not.toHaveBeenCalled()
+    expect(mockApp.whenReady).not.toHaveBeenCalled()
+    expect(mockApp.on).not.toHaveBeenCalled()
   })
 
   it('configures main BrowserWindow with sandbox, contextIsolation, and nodeIntegration disabled', async () => {
@@ -339,6 +391,14 @@ describe('main entry bootstrap order and fail-closed startup', () => {
     await new Promise<void>((resolveTick) => setImmediate(resolveTick))
 
     expect(browserWindowOptions).toHaveLength(1)
+    expect(browserWindowOptions[0].title).toBe('Ambora Personal (DEV)')
+    if (process.platform === 'win32') {
+      expect(mockApp.setAppUserModelId).toHaveBeenCalledWith('io.github.endimion75.ambora.dev')
+    }
+    const preventTitleUpdate = vi.fn()
+    windowEventHandlers.get('page-title-updated')?.({ preventDefault: preventTitleUpdate })
+    expect(preventTitleUpdate).toHaveBeenCalledOnce()
+
     const webPreferences = browserWindowOptions[0].webPreferences as Record<string, unknown>
     expect(webPreferences).toMatchObject({
       sandbox: true,

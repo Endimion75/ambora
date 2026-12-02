@@ -12,6 +12,12 @@ Deferral does not mean rejection.
 - Record completed items rather than silently deleting them.
 - Reassess priorities based on actual usage.
 
+## Release status & feature freeze (2026-12-02)
+
+- **Feature freeze active** following Task 008-D runtime acceptance (`2b77f5e`; 6/6 manual categories, 525 automated tests) and community review documentation (`50960cb`).
+- Current direction: release preparation on `dev/release-preparation` to deploy a stable personal Windows production application (**Ambora Personal**) for real campaign preparation and RPG sessions.
+- All deferred (`F01`, `F02`, `F13`, `F16–F19`) and proposed (`F21–F36`) gameplay features remain **unapproved** during release preparation.
+
 ## Planned core functionality
 
 | ID  | Feature                                                    | Priority | Status                                                                                                 |
@@ -26,9 +32,9 @@ Deferral does not mean rejection.
 | F09 | Custom Collect Media destination                           | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed; 12/12 categories, 514 tests) |
 | F11 | Show audio file in Explorer                                | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed; 12/12 categories, 514 tests) |
 | F12 | Remember last audio picker directory                       | Medium   | Implemented - Task 008-C / 008-C-R1 (`5eb3e92`, manual acceptance passed; 12/12 categories, 514 tests) |
-| F10 | Campaign search and keyboard shortcut                      | Medium   | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                           |
-| F14 | Reset saved positions confirmation                         | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                           |
-| F15 | Campaign audio checking progress indicator                 | Low      | Implemented - Task 008-D (`dev/usability-polish`, pending manual acceptance)                           |
+| F10 | Campaign search and keyboard shortcut                      | Medium   | Implemented - Task 008-D (`2b77f5e`, manual acceptance passed; 6/6 categories, 525 tests)              |
+| F14 | Reset saved positions confirmation                         | Low      | Implemented - Task 008-D (`2b77f5e`, manual acceptance passed; 6/6 categories, 525 tests)              |
+| F15 | Campaign audio checking progress indicator                 | Low      | Implemented - Task 008-D (`2b77f5e`, manual acceptance passed; 6/6 categories, 525 tests)              |
 
 ## Deferred functionality
 
@@ -307,17 +313,17 @@ Source: [Issue #40](https://github.com/xetorthio/ambora/issues/40) (community pr
 
 ## Deferred technical and release work
 
-| ID  | Item                                                         | Priority | Status                                                                                                         |
-| --- | ------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------- |
-| T01 | WebSocket, HTTP and remote interface hardening               | High     | Deferred - Task 002-D3                                                                                         |
-| T02 | Final security acceptance                                    | High     | Deferred - Task 002-E                                                                                          |
-| T03 | Independent fork identity and Windows installer              | High     | Deferred (mandatory before packaging/release)                                                                  |
-| T04 | Visible development application identity                     | Low      | Deferred                                                                                                       |
-| T05 | Remaining development dependency advisories                  | Low      | Reassess before release                                                                                        |
-| T06 | Outstanding platform-specific security verification          | Medium   | Deferred                                                                                                       |
-| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Proposed — investigate before release ([Issue #84](https://github.com/xetorthio/ambora/issues/84))             |
-| T08 | Investigate potential memory growth during idle operation    | High     | Proposed — stability investigation before release ([Issue #85](https://github.com/xetorthio/ambora/issues/85)) |
-| T09 | Review remaining community architecture/security audit items | Medium   | Proposed — review during technical maintenance ([Issue #26](https://github.com/xetorthio/ambora/issues/26))    |
+| ID  | Item                                                         | Priority | Status                                                                                                                                                                 |
+| --- | ------------------------------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T01 | WebSocket, HTTP and remote interface hardening               | High     | Deferred - Task 002-D3 / Task 009-B (remote protocol hardening & phone/tablet LAN access decisions)                                                                    |
+| T02 | Final security acceptance                                    | High     | Deferred - Task 002-E / pre-release acceptance                                                                                                                         |
+| T03 | Independent fork identity and Windows installer              | High     | In progress - Task 009-A (`dev/release-preparation`: identity, profile/update isolation & loopback defaults implemented; installer build & runtime acceptance pending) |
+| T04 | Visible development application identity                     | Low      | Implemented - Task 009-A (`dev/release-preparation`, pending runtime acceptance: `Ambora Personal (DEV)` window title & `page-title-updated` guard)                    |
+| T05 | Remaining development dependency advisories                  | Low      | Reassess before release                                                                                                                                                |
+| T06 | Outstanding platform-specific security verification          | Medium   | Deferred                                                                                                                                                               |
+| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Proposed — investigate before release ([Issue #84](https://github.com/xetorthio/ambora/issues/84))                                                                     |
+| T08 | Investigate potential memory growth during idle operation    | High     | Proposed — stability investigation before release ([Issue #85](https://github.com/xetorthio/ambora/issues/85))                                                         |
+| T09 | Review remaining community architecture/security audit items | Medium   | Proposed — review during technical maintenance ([Issue #26](https://github.com/xetorthio/ambora/issues/26))                                                            |
 
 ### Technical & stability investigation notes
 

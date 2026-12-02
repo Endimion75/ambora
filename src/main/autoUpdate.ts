@@ -7,7 +7,19 @@ import {
   type TrustedIpcEventGuard,
 } from './windowSecurity'
 
-// Long enough that the check never competes with startup work.
+/**
+ * Automatic application updates are intentionally disabled for the initial
+ * personal release (`Ambora Personal`) so no runtime path ever contacts the
+ * upstream repository, populates an updater cache, or downloads/installs
+ * external packages.
+ *
+ * To enable a deliberate fork-specific updater in a future release, configure
+ * an explicit fork `publish` target in `electron-builder.yml` and flip this
+ * gate after verifying signing and update-channel behaviour.
+ */
+export const AUTO_UPDATE_ENABLED = false
+
+// Long enough that future update checks never compete with startup work.
 const FIRST_CHECK_DELAY_MS = 10_000
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
@@ -15,12 +27,14 @@ let status: UpdateStatus = { state: 'idle' }
 let getWindow: () => BrowserWindow | null = () => null
 
 /**
- * electron-updater can replace the running app only where an update can be
- * swapped in place: the macOS .app (signed, from the zip), the Windows NSIS
- * install, and a Linux AppImage. A .deb is upgraded by the package manager,
- * and an unpackaged dev build has nothing to replace.
+ * Determine whether automatic updates are enabled and supported in place.
+ *
+ * Always returns `false` while `AUTO_UPDATE_ENABLED` is `false`, ensuring
+ * `electron-updater`'s lazy `autoUpdater` getter is never instantiated at
+ * runtime in either packaged production or unpackaged development builds.
  */
 export function isAutoUpdateSupported(): boolean {
+  if (!AUTO_UPDATE_ENABLED) return false
   if (!app.isPackaged) return false
   if (process.platform === 'darwin' || process.platform === 'win32') return true
   return process.platform === 'linux' && Boolean(process.env.APPIMAGE)
@@ -44,9 +58,9 @@ function check(): void {
 }
 
 /**
- * Download updates in the background and install them when the app quits.
- * Never restarts on its own: Ambora may be mid-session, and only the GM
- * decides when the music stops.
+ * Register the guarded update status IPC handlers and (only when
+ * `AUTO_UPDATE_ENABLED` is true on a supported packaged platform) schedule
+ * background update checks.
  */
 export function initAutoUpdate(
   windowGetter: () => BrowserWindow | null,
@@ -73,11 +87,6 @@ export function initAutoUpdate(
   })
   autoUpdater.on('error', (error) => {
     console.warn('[auto-update]', error.message)
-    // Checks stop once an update is found, so any error from here on is about
-    // that update: a failed download, or on macOS a signature that Squirrel
-    // rejects after electron-updater has already reported it downloaded.
-    // Either way it can't be installed, so stop offering it; the next check
-    // starts over.
     if (status.state !== 'idle') setStatus({ state: 'idle' })
   })
 

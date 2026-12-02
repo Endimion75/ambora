@@ -1,5 +1,5 @@
-appId: com.ambora.app
-productName: Ambora
+appId: io.github.endimion75.ambora
+productName: Ambora Personal
 directories:
   buildResources: build
 # Ensures a valid ad-hoc signature on unsigned macOS builds so Gatekeeper does
@@ -21,17 +21,18 @@ asarUnpack:
   # FFmpeg must stay executable outside the asar archive.
   - '**/node_modules/ffmpeg-static/**'
 win:
-  executableName: ambora
+  executableName: ambora-personal
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
+  deleteAppDataOnUninstall: false
 mac:
   # arm64 and x64 are built separately, so every macOS artifact carries its arch.
   # Without ${arch} the two builds would produce identically named files and the
   # second upload would silently clobber the first.
-  artifactName: ${productName}-${version}-${arch}-mac.${ext}
+  artifactName: ${name}-${version}-${arch}-mac.${ext}
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
@@ -39,13 +40,13 @@ mac:
   # lands in Info.plist as bogus "0"/"1"/"length" keys with the descriptions
   # buried inside — where macOS never reads them.
   #
-  # Only what Ambora actually touches. Audio files are referenced by path, so
+  # Only what Ambora Personal actually touches. Audio files are referenced by path, so
   # macOS gates re-reading them from these folders after a restart. Everything
-  # set to null is a default Electron ships and Ambora never uses; electron-builder
+  # set to null is a default Electron ships and Ambora Personal never uses; electron-builder
   # strips null-valued keys from the final Info.plist.
   extendInfo:
-    NSDocumentsFolderUsageDescription: Ambora needs access to open audio files you added to a campaign from your Documents folder.
-    NSDownloadsFolderUsageDescription: Ambora needs access to open audio files you added to a campaign from your Downloads folder.
+    NSDocumentsFolderUsageDescription: Ambora Personal needs access to open audio files you added to a campaign from your Documents folder.
+    NSDownloadsFolderUsageDescription: Ambora Personal needs access to open audio files you added to a campaign from your Downloads folder.
     NSCameraUsageDescription: null
     NSMicrophoneUsageDescription: null
     NSAudioCaptureUsageDescription: null
@@ -67,8 +68,11 @@ linux:
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
-publish:
-  provider: github
-  owner: xetorthio
-  repo: ambora
-  releaseType: draft
+# Explicitly disable publishing and app-update.yml generation for the initial
+# personal release. Setting `publish: null` (rather than omitting `publish`)
+# prevents electron-builder from auto-detecting a GitHub publisher from
+# package.json repository metadata or generating an updater manifest.
+# To enable a deliberate fork-specific updater in a later release, replace
+# `null` with an explicit fork repository provider and enable AUTO_UPDATE_ENABLED
+# in src/main/autoUpdate.ts.
+publish: null

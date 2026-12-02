@@ -2,13 +2,14 @@ import { app, BrowserWindow, ipcMain, protocol, dialog, desktopCapturer, session
 import { existsSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'path'
 import { randomUUID } from 'node:crypto'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { optimizer, is } from '@electron-toolkit/utils'
 import {
   AMBORA_ARCHIVE_FILE_FILTER,
   AMBORA_FILE_FILTER,
   AMBORA_IMPORT_FILE_FILTERS,
 } from '../shared/exportTypes'
 import icon from '../../resources/icon.png?asset'
+import { resolveRuntimeIdentity } from './appIdentity'
 import { configureRuntimeProfile } from './profile'
 import { loadCampaigns, saveCampaigns, flushSave } from './data'
 import {
@@ -149,9 +150,14 @@ function acknowledgePersistedCampaigns(campaigns: readonly Campaign[]): void {
 }
 
 function createWindow(navPolicy: DesktopNavigationPolicy): BrowserWindow {
+  const identity = resolveRuntimeIdentity({
+    isPackaged: app.isPackaged,
+    version: app.getVersion(),
+  })
+
   // Create the browser window.
   const win = new BrowserWindow({
-    title: `Ambora ${is.dev ? '(dev)' : `v${app.getVersion()}`}`,
+    title: identity.windowTitle,
     width: 900,
     height: 670,
     minWidth: 900,
@@ -167,6 +173,12 @@ function createWindow(navPolicy: DesktopNavigationPolicy): BrowserWindow {
       webviewTag: false,
       backgroundThrottling: false,
     },
+  })
+
+  // Keep the native window title authoritative so the HTML <title> tag cannot
+  // overwrite the distinct production or development window title.
+  win.on('page-title-updated', (event) => {
+    event.preventDefault()
   })
 
   win.on('ready-to-show', () => {
@@ -708,29 +720,39 @@ function registerIpcHandlers(
 }
 
 function reportFatalStartupError(error: unknown): void {
-  console.error('[startup] Ambora could not start:', error)
+  const { appName } = resolveRuntimeIdentity({ isPackaged: app.isPackaged })
+  console.error(`[startup] ${appName} could not start:`, error)
 
   const { defaultPort, portAttempts } = resolveServerConfig()
   const lastPort = defaultPort + portAttempts - 1
   const detail = error instanceof Error ? error.message : String(error)
   const message =
     (error as NodeJS.ErrnoException | null)?.code === 'EADDRINUSE'
-      ? `Ambora needs a local port to serve its own window and the phone remote, ` +
+      ? `${appName} needs a local port to serve its own window and the browser remote, ` +
         `but every port from ${defaultPort} to ${lastPort} is already taken.\n\n` +
-        `A development server is the usual cause. Quit whatever is holding those ` +
-        `ports and open Ambora again.`
-      : `Ambora's local server did not start, so there is nothing for the app to load.` +
+        `A development server or another instance is the usual cause. Quit whatever is holding those ` +
+        `ports and open ${appName} again.`
+      : `${appName}'s local server did not start, so there is nothing for the app to load.` +
         `\n\n${detail}`
 
-  dialog.showErrorBox('Ambora could not start', message)
+  dialog.showErrorBox(`${appName} could not start`, message)
   app.quit()
 }
 
 // Runs once Electron has finished initialization and is ready to create
 // browser windows. Some APIs can only be used after that point.
 async function startup(): Promise<void> {
-  // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  const identity = resolveRuntimeIdentity({
+    isPackaged: app.isPackaged,
+    version: app.getVersion(),
+  })
+
+  // Set explicit Windows AppUserModelID: matches electron-builder.yml appId in
+  // packaged production (`io.github.endimion75.ambora`) and uses a separate
+  // development ID (`io.github.endimion75.ambora.dev`) when unpackaged.
+  if (process.platform === 'win32') {
+    app.setAppUserModelId(identity.appUserModelId)
+  }
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -790,15 +812,16 @@ async function startup(): Promise<void> {
   })
 }
 
-// Configure isolated dev profile synchronously before Electron becomes ready
+// Configure isolated runtime profile synchronously before Electron becomes ready
 // and before any custom protocol, session, or persistence access can occur.
-// Fail closed if dev isolation cannot be guaranteed so production data is never touched.
+// Fail closed if profile isolation cannot be guaranteed so neither original
+// upstream Ambora nor sibling dev/prod profiles can ever be touched.
 let profileConfigured = false
 try {
   configureRuntimeProfile()
   profileConfigured = true
 } catch (error) {
-  console.error('[profile] Fatal: refusing to start without isolated development profile:', error)
+  console.error('[profile] Fatal: refusing to start without isolated runtime profile:', error)
   app.exit(1)
 }
 

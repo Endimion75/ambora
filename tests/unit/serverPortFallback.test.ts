@@ -239,22 +239,23 @@ describe('resolveServerConfig, port ranges, and getAdvertisedHost', () => {
     expect(server.listening).toBe(false)
   })
 
-  it('preserves packaged production defaults and ignores development env vars', () => {
+  it('binds packaged production strictly to loopback 3000-3009 and ignores development env vars', () => {
     const config = resolveServerConfig({
       isPackaged: true,
-      env: { AMBORA_DEV_ALLOW_LAN: '0', AMBORA_DEV_PORT: '3999' },
+      env: { AMBORA_DEV_ALLOW_LAN: '1', AMBORA_DEV_PORT: '3999' },
     })
 
     expect(config).toEqual({
-      host: LAN_HOST,
+      host: LOOPBACK_HOST,
       defaultPort: DEFAULT_PORT,
       portAttempts: PORT_ATTEMPTS,
-      allowLan: true,
+      allowLan: false,
     })
+    expect(getAdvertisedHost(config.host)).toBe(LOOPBACK_HOST)
   })
 })
 
-describe('development startServer loopback binding', () => {
+describe('development and packaged startServer loopback binding', () => {
   const originalAllowLan = process.env.AMBORA_DEV_ALLOW_LAN
 
   afterEach(() => {
@@ -267,7 +268,7 @@ describe('development startServer loopback binding', () => {
     }
   })
 
-  it('binds a live loopback server on 127.0.0.1 within 3100-3109 and releases the port on stop', async () => {
+  it('binds a live loopback server on 127.0.0.1 within 3100-3109 in dev and releases the port on stop', async () => {
     delete process.env.AMBORA_DEV_ALLOW_LAN
     mockElectronApp.isPackaged = false
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -290,6 +291,39 @@ describe('development startServer loopback binding', () => {
       stopServer()
 
       // Allow the closed handle to release, then verify the same loopback port is free again.
+      await vi.waitFor(async () => {
+        const probe = subject()
+        await expect(listenOnFirstFreePort(probe, LOOPBACK_HOST, [info.port])).resolves.toBe(
+          info.port,
+        )
+        await close(probe)
+      })
+    } finally {
+      logSpy.mockRestore()
+    }
+  })
+
+  it('binds a live loopback server on 127.0.0.1 within 3000-3009 in packaged production even if AMBORA_DEV_ALLOW_LAN=1', async () => {
+    process.env.AMBORA_DEV_ALLOW_LAN = '1'
+    mockElectronApp.isPackaged = true
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    try {
+      const info = await startServer()
+
+      expect(info.host).toBe(LOOPBACK_HOST)
+      expect(info.advertisedHost).toBe(LOOPBACK_HOST)
+      expect(info.port).toBeGreaterThanOrEqual(DEFAULT_PORT)
+      expect(info.port).toBeLessThanOrEqual(DEFAULT_PORT + PORT_ATTEMPTS - 1)
+
+      await expect(
+        listenOnFirstFreePort(subject(), LOOPBACK_HOST, [info.port]),
+      ).rejects.toMatchObject({
+        code: 'EADDRINUSE',
+      })
+
+      stopServer()
+
       await vi.waitFor(async () => {
         const probe = subject()
         await expect(listenOnFirstFreePort(probe, LOOPBACK_HOST, [info.port])).resolves.toBe(

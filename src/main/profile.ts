@@ -1,17 +1,26 @@
 import { app } from 'electron'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
+import {
+  DEV_PROFILE_DIR_NAME,
+  PROD_PROFILE_DIR_NAME,
+  PRODUCT_NAME_PROFILE_DIR_NAMES,
+  SESSION_DIR_NAME,
+  UPSTREAM_PROFILE_DIR_NAMES,
+  resolveRuntimeIdentity,
+  type RuntimeMode,
+} from './appIdentity'
 
-export const DEV_PROFILE_DIR_NAME = 'ambora-dev'
-export const DEV_SESSION_DIR_NAME = 'session-data'
+export { DEV_PROFILE_DIR_NAME, PROD_PROFILE_DIR_NAME, SESSION_DIR_NAME }
+export const DEV_SESSION_DIR_NAME = SESSION_DIR_NAME
 
-export type RuntimeProfile =
-  | { isDev: false }
-  | {
-      isDev: true
-      userDataDir: string
-      sessionDataDir: string
-    }
+export interface RuntimeProfile {
+  mode: RuntimeMode
+  isDev: boolean
+  appName: string
+  userDataDir: string
+  sessionDataDir: string
+}
 
 function normalizePathForComparison(targetPath: string, platform: NodeJS.Platform): string {
   const resolved = resolve(targetPath)
@@ -37,34 +46,82 @@ const DEFAULT_FS_OPS: ProfileFsOps = {
   realpathSync,
 }
 
-function productionProfileRoots(appDataDir: string, fsOps: ProfileFsOps): string[] {
+function appDataBaseVariants(
+  appDataDir: string,
+  fsOps: Pick<ProfileFsOps, 'realpathSync'>,
+): string[] {
   const bases = new Set<string>([resolve(appDataDir)])
   try {
     bases.add(fsOps.realpathSync(appDataDir))
   } catch {
     // If appDataDir cannot be realpath-resolved yet, fall back to resolved form.
   }
+  return [...bases]
+}
 
+function profileRootsForDirNames(
+  appDataDir: string,
+  dirNames: readonly string[],
+  fsOps: Pick<ProfileFsOps, 'realpathSync'>,
+): string[] {
   const roots: string[] = []
-  for (const base of bases) {
-    roots.push(resolve(join(base, 'Ambora')))
-    roots.push(resolve(join(base, 'ambora')))
+  for (const base of appDataBaseVariants(appDataDir, fsOps)) {
+    for (const dirName of dirNames) {
+      roots.push(resolve(join(base, dirName)))
+    }
   }
   return roots
 }
 
-function assertNotProductionOverlap(
+/**
+ * Compute all production Ambora profile directories (both original upstream
+ * `Ambora`/`ambora` and Ambora Personal `ambora-personal`/`Ambora Personal`)
+ * without probing any of those directories on disk.
+ */
+function allProductionProfileRoots(
+  appDataDir: string,
+  fsOps: Pick<ProfileFsOps, 'realpathSync'>,
+): string[] {
+  return profileRootsForDirNames(
+    appDataDir,
+    [...UPSTREAM_PROFILE_DIR_NAMES, PROD_PROFILE_DIR_NAME, ...PRODUCT_NAME_PROFILE_DIR_NAMES],
+    fsOps,
+  )
+}
+
+/**
+ * Compute foreign/forbidden profile roots that the active runtime mode must
+ * never overlap, without probing those directories on disk.
+ */
+export function getProtectedForeignProfileRoots(
+  appDataDir: string,
+  mode: RuntimeMode,
+  fsOps: Pick<ProfileFsOps, 'realpathSync'> = DEFAULT_FS_OPS,
+): string[] {
+  if (mode === 'development') {
+    return allProductionProfileRoots(appDataDir, fsOps)
+  }
+
+  return profileRootsForDirNames(
+    appDataDir,
+    [...UPSTREAM_PROFILE_DIR_NAMES, DEV_PROFILE_DIR_NAME, ...PRODUCT_NAME_PROFILE_DIR_NAMES],
+    fsOps,
+  )
+}
+
+function assertNotProfileOverlap(
   candidatePath: string,
-  prodRoots: string[],
+  forbiddenRoots: string[],
   platform: NodeJS.Platform,
+  mode: RuntimeMode,
 ): void {
-  for (const prodRoot of prodRoots) {
+  for (const forbiddenRoot of forbiddenRoots) {
     if (
-      isSameOrInside(prodRoot, candidatePath, platform) ||
-      isSameOrInside(candidatePath, prodRoot, platform)
+      isSameOrInside(forbiddenRoot, candidatePath, platform) ||
+      isSameOrInside(candidatePath, forbiddenRoot, platform)
     ) {
       throw new Error(
-        `Resolved development profile path collides with production profile directory (${candidatePath})`,
+        `Resolved ${mode} profile path collides with protected profile directory (${candidatePath})`,
       )
     }
   }
@@ -74,14 +131,15 @@ function assertNotProductionOverlap(
  * Inspect an existing directory entry before creating or using it.
  *
  * Rejects symbolic links / Windows junctions (which could redirect writes into
- * production storage) and non-directory files without probing the production
- * directory itself.
+ * another Ambora profile) and non-directory files without probing any protected
+ * profile directory itself.
  */
 function assertSafeExistingPath(
   targetPath: string,
-  prodRoots: string[],
+  forbiddenRoots: string[],
   platform: NodeJS.Platform,
   fsOps: ProfileFsOps,
+  mode: RuntimeMode,
 ): void {
   let stats: ReturnType<typeof lstatSync>
   try {
@@ -101,36 +159,42 @@ function assertSafeExistingPath(
       // Broken link — still reject below.
     }
     if (realTarget) {
-      assertNotProductionOverlap(realTarget, prodRoots, platform)
+      assertNotProfileOverlap(realTarget, forbiddenRoots, platform, mode)
     }
-    throw new Error(
-      `Development profile path must not be a symbolic link or junction (${targetPath})`,
-    )
+    const label = mode === 'development' ? 'Development' : 'Production'
+    throw new Error(`${label} profile path must not be a symbolic link or junction (${targetPath})`)
   }
 
   if (!stats.isDirectory()) {
-    throw new Error(`Development profile path exists and is not a directory (${targetPath})`)
+    const label = mode === 'development' ? 'Development' : 'Production'
+    throw new Error(`${label} profile path exists and is not a directory (${targetPath})`)
   }
 }
 
 function ensureSafeDirectory(
   targetPath: string,
-  prodRoots: string[],
+  forbiddenRoots: string[],
   platform: NodeJS.Platform,
   fsOps: ProfileFsOps,
+  mode: RuntimeMode,
 ): string {
-  assertNotProductionOverlap(targetPath, prodRoots, platform)
-  assertSafeExistingPath(targetPath, prodRoots, platform, fsOps)
+  assertNotProfileOverlap(targetPath, forbiddenRoots, platform, mode)
+  assertSafeExistingPath(targetPath, forbiddenRoots, platform, fsOps, mode)
 
   fsOps.mkdirSync(targetPath, { recursive: true })
 
   // Re-verify canonical location on disk after creation.
-  assertSafeExistingPath(targetPath, prodRoots, platform, fsOps)
+  assertSafeExistingPath(targetPath, forbiddenRoots, platform, fsOps, mode)
   const realTarget = fsOps.realpathSync(targetPath)
-  assertNotProductionOverlap(realTarget, prodRoots, platform)
+  assertNotProfileOverlap(realTarget, forbiddenRoots, platform, mode)
   return realTarget
 }
 
+/**
+ * Reject custom Collect Media destinations that target any production Ambora
+ * profile directory while running in development mode (protecting both original
+ * upstream `%APPDATA%/Ambora` and Ambora Personal `%APPDATA%/ambora-personal`).
+ */
 export function assertPathOutsideProductionProfileInDev(
   candidatePath: string,
   platform: NodeJS.Platform = process.platform,
@@ -146,61 +210,133 @@ export function assertPathOutsideProductionProfileInDev(
   }
   if (!appDataDir || appDataDir.trim().length === 0) return
 
-  const prodRoots = productionProfileRoots(appDataDir, fsOps as ProfileFsOps)
+  const prodRoots = allProductionProfileRoots(appDataDir, fsOps)
   for (const prodRoot of prodRoots) {
     if (isSameOrInside(prodRoot, candidatePath, platform)) {
       throw new Error(
-        'Cannot write into the production Ambora profile directory while running in development mode',
+        'Cannot write into a production Ambora profile directory while running in development mode',
       )
     }
   }
+}
+
+/**
+ * Protect all Ambora application profile directories (upstream `Ambora`,
+ * production `ambora-personal`, and development `ambora-dev`) from being used
+ * as custom Collect Media destinations, while permitting legitimate external
+ * folders and audio libraries.
+ *
+ * Default managed Collect Media mode (`Ambora managed folder`) writes strictly
+ * under `<userData>/ambora-data/campaigns/<id>/media` and does not call this.
+ */
+export function assertSafeCustomCollectDestinationPath(
+  candidatePath: string,
+  platform: NodeJS.Platform = process.platform,
+  fsOps: Pick<ProfileFsOps, 'realpathSync'> = DEFAULT_FS_OPS,
+): void {
+  if (!app.isPackaged) {
+    assertPathOutsideProductionProfileInDev(candidatePath, platform, fsOps)
+  }
+
+  let appDataDir: string
+  try {
+    appDataDir = app.getPath('appData')
+  } catch {
+    return
+  }
+  if (!appDataDir || appDataDir.trim().length === 0) return
+
+  const allProfileRoots = profileRootsForDirNames(
+    appDataDir,
+    [
+      ...UPSTREAM_PROFILE_DIR_NAMES,
+      PROD_PROFILE_DIR_NAME,
+      ...PRODUCT_NAME_PROFILE_DIR_NAMES,
+      DEV_PROFILE_DIR_NAME,
+    ],
+    fsOps,
+  )
+
+  for (const profileRoot of allProfileRoots) {
+    if (isSameOrInside(profileRoot, candidatePath, platform)) {
+      throw new Error(
+        'Cannot write into an Ambora application profile directory as a custom Collect Media destination',
+      )
+    }
+  }
+}
+
+export function resolveProfilePaths(
+  appDataDir: string,
+  mode: RuntimeMode,
+): {
+  userDataDir: string
+  sessionDataDir: string
+} {
+  if (!appDataDir || appDataDir.trim().length === 0) {
+    throw new Error(`Electron appData path is empty; cannot configure isolated ${mode} profile`)
+  }
+
+  const profileDirName = mode === 'production' ? PROD_PROFILE_DIR_NAME : DEV_PROFILE_DIR_NAME
+  const userDataDir = resolve(join(appDataDir, profileDirName))
+  const sessionDataDir = resolve(join(userDataDir, SESSION_DIR_NAME))
+  return { userDataDir, sessionDataDir }
 }
 
 export function resolveDevProfilePaths(appDataDir: string): {
   userDataDir: string
   sessionDataDir: string
 } {
-  if (!appDataDir || appDataDir.trim().length === 0) {
-    throw new Error('Electron appData path is empty; cannot configure isolated dev profile')
-  }
+  return resolveProfilePaths(appDataDir, 'development')
+}
 
-  const userDataDir = resolve(join(appDataDir, DEV_PROFILE_DIR_NAME))
-  const sessionDataDir = resolve(join(userDataDir, DEV_SESSION_DIR_NAME))
-  return { userDataDir, sessionDataDir }
+export function resolveProdProfilePaths(appDataDir: string): {
+  userDataDir: string
+  sessionDataDir: string
+} {
+  return resolveProfilePaths(appDataDir, 'production')
 }
 
 /**
- * Isolate unpackaged development runs under `<appData>/ambora-dev` before Electron
- * initializes Chromium storage or any persistence module resolves `userData`.
+ * Isolate both packaged production (`<appData>/ambora-personal`) and unpackaged
+ * development (`<appData>/ambora-dev`) runs before Electron initializes Chromium
+ * storage or any persistence module resolves `userData`.
  *
- * Packaged production builds (`app.isPackaged === true`) are an intentional no-op
- * so installed behaviour remains untouched.
+ * Protects original upstream Ambora (`<appData>/Ambora`), the new Ambora Personal
+ * production profile, and the development profile from overlapping paths,
+ * symbolic links, and Windows junctions without touching or migrating existing
+ * foreign profile directories.
  */
 export function configureRuntimeProfile(
   platform: NodeJS.Platform = process.platform,
   fsOps: ProfileFsOps = DEFAULT_FS_OPS,
 ): RuntimeProfile {
-  if (app.isPackaged) {
-    return { isDev: false }
-  }
+  const identity = resolveRuntimeIdentity({ isPackaged: app.isPackaged })
+  const { mode, isDev, appName } = identity
 
   if (app.isReady()) {
-    throw new Error('Development profile must be configured before Electron app is ready')
+    const label = isDev ? 'Development' : 'Production'
+    throw new Error(`${label} profile must be configured before Electron app is ready`)
   }
 
   const appDataDir = app.getPath('appData')
-  const { userDataDir, sessionDataDir } = resolveDevProfilePaths(appDataDir)
-  const prodRoots = productionProfileRoots(appDataDir, fsOps)
+  const { userDataDir, sessionDataDir } = resolveProfilePaths(appDataDir, mode)
+  const forbiddenRoots = getProtectedForeignProfileRoots(appDataDir, mode, fsOps)
 
-  const realUserData = ensureSafeDirectory(userDataDir, prodRoots, platform, fsOps)
-  const realSessionData = ensureSafeDirectory(sessionDataDir, prodRoots, platform, fsOps)
+  const realUserData = ensureSafeDirectory(userDataDir, forbiddenRoots, platform, fsOps, mode)
+  const realSessionData = ensureSafeDirectory(sessionDataDir, forbiddenRoots, platform, fsOps, mode)
 
   if (!isSameOrInside(realUserData, realSessionData, platform)) {
+    const label = isDev ? 'Development' : 'Production'
     throw new Error(
-      `Development sessionData directory escapes userData (${realSessionData} outside ${realUserData})`,
+      `${label} sessionData directory escapes userData (${realSessionData} outside ${realUserData})`,
     )
   }
 
+  // Set runtime app name BEFORE setting userData/sessionData so Electron's
+  // internal name-based userData derivation can never overwrite our explicit
+  // isolated profile directories.
+  app.setName(appName)
   app.setPath('userData', userDataDir)
   app.setPath('sessionData', sessionDataDir)
 
@@ -210,17 +346,20 @@ export function configureRuntimeProfile(
   const actualSessionData = normalizePathForComparison(app.getPath('sessionData'), platform)
 
   if (actualUserData !== normalizedUserData || actualSessionData !== normalizedSessionData) {
+    const label = isDev ? 'Development' : 'Production'
     throw new Error(
-      `Development profile verification failed (userData=${app.getPath('userData')}, sessionData=${app.getPath('sessionData')})`,
+      `${label} profile verification failed (userData=${app.getPath('userData')}, sessionData=${app.getPath('sessionData')})`,
     )
   }
 
   console.info(
-    `[profile] Isolated development profile active (userData=${userDataDir}, sessionData=${sessionDataDir})`,
+    `[profile] Isolated ${mode} profile active (appName=${appName}, userData=${userDataDir}, sessionData=${sessionDataDir})`,
   )
 
   return {
-    isDev: true,
+    mode,
+    isDev,
+    appName,
     userDataDir,
     sessionDataDir,
   }

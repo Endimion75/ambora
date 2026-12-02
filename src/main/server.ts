@@ -55,9 +55,15 @@ export function getPortRange(
 /**
  * Determine bind address and port range for the local remote server.
  *
- * Packaged production always preserves upstream behaviour (`0.0.0.0` on 3000..3009).
- * Development defaults to loopback (`127.0.0.1` on 3100..3109) and requires explicit
- * `AMBORA_DEV_ALLOW_LAN=1` opt-in before listening on LAN interfaces.
+ * Both packaged production (`127.0.0.1` on 3000..3009) and development
+ * (`127.0.0.1` on 3100..3109) bind strictly to loopback by default so the
+ * initial personal release never exposes the unauthenticated remote server to
+ * the LAN while preserving desktop renderer loading and host-browser remote
+ * access across disjoint port ranges.
+ *
+ * Packaged production ignores development environment overrides (`AMBORA_DEV_*`)
+ * and does not enable LAN binding. Development retains explicit
+ * `AMBORA_DEV_ALLOW_LAN=1` opt-in for controlled LAN testing only.
  */
 export function resolveServerConfig(options?: {
   isPackaged?: boolean
@@ -66,10 +72,10 @@ export function resolveServerConfig(options?: {
   const isPackaged = options?.isPackaged ?? app.isPackaged
   if (isPackaged) {
     return {
-      host: LAN_HOST,
+      host: LOOPBACK_HOST,
       defaultPort: DEFAULT_PORT,
       portAttempts: PORT_ATTEMPTS,
-      allowLan: true,
+      allowLan: false,
     }
   }
 

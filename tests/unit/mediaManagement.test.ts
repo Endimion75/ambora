@@ -406,15 +406,44 @@ describe('F09 — Default and custom Collect Media destinations', () => {
   it('enforces containment, symlink/junction checks, campaign binding, and dev/prod profile isolation for custom destinations', async () => {
     const prodProfileDir = join(electronPaths.appData, 'Ambora')
     const prodNestedDir = join(prodProfileDir, 'backups')
+    const personalProfileDir = join(electronPaths.appData, 'ambora-personal')
+    const personalNestedDir = join(personalProfileDir, 'ambora-data', 'campaigns')
     await mkdir(prodNestedDir, { recursive: true })
+    await mkdir(personalNestedDir, { recursive: true })
 
-    // 1. Selecting production profile or a subdirectory of it in dev mode must fail closed
+    // 1. Selecting upstream Ambora or Ambora Personal production profile in dev mode must fail closed
     await expect(
       prepareCustomCollectDestination('camp-1', 'Strahd', prodProfileDir),
     ).rejects.toThrow(/production Ambora profile/i)
     await expect(
       prepareCustomCollectDestination('camp-1', 'Strahd', prodNestedDir),
     ).rejects.toThrow(/production Ambora profile/i)
+    await expect(
+      prepareCustomCollectDestination('camp-1', 'Strahd', personalProfileDir),
+    ).rejects.toThrow(/production Ambora profile/i)
+    await expect(
+      prepareCustomCollectDestination('camp-1', 'Strahd', personalNestedDir),
+    ).rejects.toThrow(/production Ambora profile/i)
+
+    // 1b. In packaged production mode, custom destinations targeting upstream Ambora,
+    // ambora-dev, or ambora-personal are also rejected while external libraries work.
+    electronPaths.isPackaged = true
+    electronPaths.userData = personalProfileDir
+    await expect(
+      prepareCustomCollectDestination('camp-1', 'Strahd', prodProfileDir),
+    ).rejects.toThrow(/Ambora application profile directory/i)
+    await expect(
+      prepareCustomCollectDestination(
+        'camp-1',
+        'Strahd',
+        join(electronPaths.appData, 'ambora-dev'),
+      ),
+    ).rejects.toThrow(/Ambora application profile directory/i)
+    await expect(
+      prepareCustomCollectDestination('camp-1', 'Strahd', personalProfileDir),
+    ).rejects.toThrow(/Ambora application profile directory/i)
+    electronPaths.isPackaged = false
+    electronPaths.userData = join(electronPaths.appData, 'ambora-dev')
 
     // 2. Selecting a symlink/junction parent directory is rejected
     const customParent = join(tempRoot, 'linked-parent')

@@ -12,7 +12,7 @@ import type {
 } from '../shared/types'
 import { validateSingleCampaign } from './campaignValidation'
 import { validateLocalAudioPath } from './localAudioPath'
-import { assertPathOutsideProductionProfileInDev } from './profile'
+import { assertSafeCustomCollectDestinationPath } from './profile'
 
 interface MediaReference {
   mediaType: CampaignMediaType
@@ -146,7 +146,7 @@ async function verifyCustomParentDirectory(
   }
 
   const lexicalPath = resolve(parentDir)
-  assertPathOutsideProductionProfileInDev(lexicalPath, platform)
+  assertSafeCustomCollectDestinationPath(lexicalPath, platform)
 
   let parentStats: Awaited<ReturnType<typeof lstat>>
   try {
@@ -166,7 +166,7 @@ async function verifyCustomParentDirectory(
   }
 
   const realPath = await fsOps.realpath(lexicalPath)
-  assertPathOutsideProductionProfileInDev(realPath, platform)
+  assertSafeCustomCollectDestinationPath(realPath, platform)
 
   if (
     expectedRealPath !== null &&
@@ -218,8 +218,8 @@ export async function prepareCustomCollectDestination(
     ) {
       throw new Error('Campaign media destination escaped selected folder')
     }
-    assertPathOutsideProductionProfileInDev(candidateLexical, platform)
-    assertPathOutsideProductionProfileInDev(join(verifiedParent.realPath, candidateName), platform)
+    assertSafeCustomCollectDestinationPath(candidateLexical, platform)
+    assertSafeCustomCollectDestinationPath(join(verifiedParent.realPath, candidateName), platform)
 
     try {
       await fsOps.lstat(candidateLexical)
@@ -266,8 +266,8 @@ async function allocateExclusiveCustomCampaignDir(
     ) {
       throw new Error('Campaign media destination escaped selected folder')
     }
-    assertPathOutsideProductionProfileInDev(candidateLexical, platform)
-    assertPathOutsideProductionProfileInDev(join(verifiedParent.realPath, candidateName), platform)
+    assertSafeCustomCollectDestinationPath(candidateLexical, platform)
+    assertSafeCustomCollectDestinationPath(join(verifiedParent.realPath, candidateName), platform)
 
     try {
       // Exclusive directory creation (no `{ recursive: true }`) ensures an
@@ -291,7 +291,7 @@ async function allocateExclusiveCustomCampaignDir(
     ) {
       throw new Error('Resolved campaign media directory escaped selected folder')
     }
-    assertPathOutsideProductionProfileInDev(createdReal, platform)
+    assertSafeCustomCollectDestinationPath(createdReal, platform)
 
     return {
       dirName: candidateName,
@@ -684,8 +684,8 @@ async function verifyCollectTypeDir(
   if (!verified) return null
 
   if (target.mode === 'custom') {
-    assertPathOutsideProductionProfileInDev(verified.lexicalPath, target.platform)
-    assertPathOutsideProductionProfileInDev(verified.realPath, target.platform)
+    assertSafeCustomCollectDestinationPath(verified.lexicalPath, target.platform)
+    assertSafeCustomCollectDestinationPath(verified.realPath, target.platform)
   }
 
   return verified

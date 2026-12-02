@@ -1,14 +1,14 @@
 {
-  "name": "ambora",
-  "version": "0.10.0",
+  "name": "ambora-personal",
+  "version": "0.10.0-personal.1",
   "description": "Atmospheric music manager for tabletop RPG sessions with phone remote control",
   "main": "./out/main/index.js",
   "author": "Jonathan Leibiusky (@xetorthio)",
   "license": "MIT",
-  "homepage": "https://github.com/xetorthio/ambora",
+  "homepage": "https://github.com/Endimion75/ambora",
   "repository": {
     "type": "git",
-    "url": "https://github.com/xetorthio/ambora.git"
+    "url": "https://github.com/Endimion75/ambora.git"
   },
   "scripts": {
     "dev": "electron-vite dev",
@@ -24,10 +24,10 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "postinstall": "electron-builder install-app-deps",
-    "dist": "npm run build && electron-builder",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist:linux": "npm run build && electron-builder --linux",
+    "dist": "npm run build && electron-builder --publish never",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
     "prepare": "husky"
   },
   "lint-staged": {
