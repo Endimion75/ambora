@@ -1080,6 +1080,31 @@ Remaining limitations:
   - The **feature freeze remains in effect**; all deferred (`F01`, `F02`, `F13`, `F16–F19`) and proposed (`F21–F36`) features remain unapproved.
   - Future development priorities will be informed by real campaign preparation and tabletop RPG gameplay experience with `Ambora Personal 0.10.0-personal.1`.
 
+### Task 010 — Public Fork Documentation (2026-12-02)
+
+- **Scope (`docs/fork-overview`, from production checkpoint `56456bb`; accepted installer source `8e2cd42`; release `0.10.0-personal.1`)**:
+  - Strictly documentation-only task; feature freeze preserved with zero application code, dependency, packaging, workflow, or GitHub setting changes, and no installer builds, commits, or pushes.
+  - Verified all documented features, compatibility semantics, and limitations directly against `upstream-baseline-0.10.0` (`25ae39d`), accepted source `8e2cd42`, `package.json`, `electron-builder.yml`, `SECURITY.md`, `BACKLOG.md`, and `PROJECT_LOG.md`.
+- **Documentation updates**:
+  - **`README.md`**: Rewritten as the public GitHub landing page for **Ambora Personal `0.10.0-personal.1`**, covering fork rationale, major improvements over upstream `0.10.0`, personal Windows production verification status, explicit limitations (loopback-only remote / disabled phone/tablet LAN access, disabled automatic updates, unsigned Windows binaries, no publicly downloadable installers, unverified macOS/Linux packaging), accurate fork build/dev instructions (`Endimion75/ambora`, Node.js `>= 22.12.0` per Electron `45.5.0`), usage overview, documentation index, MIT/FFmpeg notices, and upstream/community credits (`@xetorthio`, `@elettrico`, upstream Issues `#26`, `#84`, `#85`).
+  - **`CHANGELOG.md`**: Preserved the complete upstream changelog verbatim and added `## [0.10.0-personal.1] - 2026-12-02` categorized under `Added`, `Changed`, `Fixed`, `Security`, and `Removed / Disabled`, distinguishing genuinely new capabilities from improvements to existing upstream features and documenting exact baseline provenance (`25ae39d`, including upstream PRs `#79`–`#81`).
+  - **`docs/FORK_COMPARISON.md`** _(new)_: Comprehensive functional-area comparison between upstream Ambora `0.10.0` (`25ae39d`) and Ambora Personal `0.10.0-personal.1` (`8e2cd42`) documenting upstream behaviour, Ambora Personal behaviour, practical user benefit, limitations, origin/attribution, and task/commit/issue references across all functional, security, stability, and deployment areas, including a dedicated campaign format compatibility section detailing `.ambora` (v5) vs. `.ambora.zip` (`ambora-campaign-archive` v1) and explaining why round-tripping through upstream Ambora `0.10.0` is not lossless.
+  - **Existing guide consistency fixes**:
+    - `docs/SOUNDBOARD.md`: Updated to reflect loopback-only browser remote access, full soundboard pad visibility + fallback icons/labels in compact and remote views, Master × SFX mixer scaling, optional **Duck background audio**, **Show in folder** / media availability recovery, search/modal shortcut suppression, and both `.ambora` (optional path preservation) and `.ambora.zip` portable archive exports.
+    - `docs/ARCHITECTURE.md`: Added release-accurate notes clarifying loopback-only host browser remote binding and disabled automatic updates (`AUTO_UPDATE_ENABLED = false`, `publish: null`).
+    - `docs/RELEASING.md`: Added top status note clarifying that the inherited upstream automated release workflow and auto-updates are disabled in `0.10.0-personal.1` and local unsigned Windows builds are created manually via `npm run dist:win -- --x64`.
+    - `CONTRIBUTING.md`: Updated repository clone/issue links to `Endimion75/ambora`, updated Node.js prerequisite to `22.12.0+` (matching Electron `45.5.0`), noted the active feature freeze, and replaced the broken link to nonexistent `CODE_OF_CONDUCT.md`.
+- **Verification**:
+  - Verified zero broken relative links, internal/cross-file Markdown anchors, or invalid GitHub URLs across all 10 checked Markdown documents.
+  - Verified Prettier formatting (`prettier --check`) across all created and modified documentation files.
+  - Verified zero personal filesystem paths, email addresses, private campaign data, or local machine identifiers in all new and modified public-facing docs.
+  - Preserved `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, and original MIT authorship intact.
+- **Flagged existing repository observations (not rewritten in Git history)**:
+  - `PROJECT_LOG.md` (earlier entries from Tasks 003, 004, 006, 008-A, 008-B) repeats a contributor's personal email address (copied from public Git commit metadata) five times; omitted from all new public-facing docs.
+  - `PROJECT_LOG.md` records local development toolchain details (exact local Node/npm patch versions, short Windows memory observations, and two mentions of deferred physical iPhone testing) as historical engineering records; omitted from the new public-facing landing and comparison docs.
+  - `QRCodePanel.tsx` still displays the sidebar section heading `"Connect Phone"` with a loopback URL/QR code (`http://127.0.0.1:<port>`), which is intentionally unreachable from phones over WiFi until LAN authentication is implemented (`T01`); documented accurately rather than modifying application code during the feature freeze.
+  - `docs/RFC-ambient-layers.md`, `docs/RFC-soundboard.md`, `docs/DESIGN.md`, and `website/` remain historical upstream design/marketing documents and were intentionally left unchanged during this focused documentation pass.
+
 ## 10. Ambora Community Review (2026-12-01)
 
 Independent functional inventory and targeted source inspection of the Ambora upstream repository, community forks, issues, and pull requests conducted on `2026-12-01`:

@@ -22,7 +22,8 @@ Ambora runs as an Electron app with three processes:
 │  └── Secure IPC bridge (contextBridge)          │
 └─────────────────────────────────────────────────┘
 
-Phone Remote (browser on local WiFi)
+Browser Remote (host loopback `127.0.0.1` in Ambora Personal 0.10.0-personal.1;
+LAN/WiFi phone access is intentionally disabled)
   ├── Vanilla HTML/CSS/JS (no React, no bundler)
   ├── Served as static files by Express
   └── Communicates via WebSocket
@@ -116,6 +117,13 @@ modal becomes a problem, that is the evidence to revisit it — not the
 hypothetical.
 
 ## Auto-update
+
+> **Ambora Personal `0.10.0-personal.1` note:** Automatic updates and GitHub
+> release publishing are **intentionally disabled** (`AUTO_UPDATE_ENABLED = false`
+> in `src/main/autoUpdate.ts`, `publish: null` in `electron-builder.yml`). At
+> runtime `electron-updater` is never instantiated and no update checks or
+> downloads occur; updates are built and installed manually. The notes below
+> document the underlying upstream auto-update module preserved in the codebase.
 
 `src/main/autoUpdate.ts` wraps `electron-updater` against GitHub Releases, which
 the release workflow already fills with the `latest*.yml` manifests it reads.

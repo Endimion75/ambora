@@ -1,26 +1,26 @@
-# Contributing to Ambora
+# Contributing to Ambora Personal
 
-Thank you for your interest in contributing to Ambora! This document provides guidelines and information for contributors.
+Thank you for your interest in Ambora Personal! Note that the `0.10.0-personal.1` release is currently under a **feature freeze** for personal Windows production use; please check [BACKLOG.md](BACKLOG.md) before starting major changes.
 
 ## Ways to Contribute
 
-- **Bug reports** — Found a bug? [Open an issue](https://github.com/xetorthio/ambora/issues/new?template=bug_report.yml)
-- **Feature requests** — Have an idea? [Open a feature request](https://github.com/xetorthio/ambora/issues/new?template=feature_request.yml)
-- **Code contributions** — Fix bugs or implement features via pull requests
+- **Bug reports** — Found a bug? [Open an issue](https://github.com/Endimion75/ambora/issues/new)
+- **Feature requests** — Have an idea? [Open an issue](https://github.com/Endimion75/ambora/issues/new)
+- **Code contributions** — Fix bugs or implement approved features via pull requests
 - **Documentation** — Improve docs, fix typos, add examples
 
 ## Development Setup
 
 ### Prerequisites
 
-- Node.js 20.x or later
+- Node.js 22.12.0 or later (required by Electron `45.5.0`; Node.js 22 LTS or 24 recommended)
 - npm 10.x or later
 - Git
 
 ### Getting Started
 
 ```bash
-git clone https://github.com/xetorthio/ambora.git
+git clone https://github.com/Endimion75/ambora.git
 cd ambora
 npm install
 npm run dev
@@ -86,8 +86,8 @@ docs: update README with new screenshots
 
 ## Architecture
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for an overview of the project architecture.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for an overview of the project architecture and [docs/FORK_COMPARISON.md](docs/FORK_COMPARISON.md) for differences from upstream Ambora `0.10.0`.
 
-## Code of Conduct
+## Community Standards
 
-This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold this code.
+Please be respectful and constructive in issues, discussions, and pull requests.

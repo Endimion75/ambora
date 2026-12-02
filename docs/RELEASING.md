@@ -1,5 +1,16 @@
 # Releasing
 
+> **Ambora Personal `0.10.0-personal.1` status:** Automated GitHub release
+> publishing and in-app auto-updates are **intentionally disabled** in this fork
+> (`.github/workflows/release.yml` fails fast with read-only permissions,
+> `publish: null` in `electron-builder.yml`, `--publish never` on all `dist*`
+> scripts, and `AUTO_UPDATE_ENABLED = false` in `src/main/autoUpdate.ts`).
+>
+> Local unsigned Windows x64 installers are built manually with
+> `npm run dist:win -- --x64`. macOS and Linux packaging remain unverified.
+> The remainder of this document is preserved as reference for the inherited
+> upstream release pipeline.
+
 Releases are cut by pushing a `v*` tag. `.github/workflows/release.yml` then
 creates a draft release, builds macOS / Windows / Linux artifacts, uploads them,
 merges the macOS update manifests, publishes the release, and deletes releases
