@@ -14,9 +14,10 @@ Deferral does not mean rejection.
 
 ## Release status & feature freeze (2026-12-02)
 
-- **Feature freeze active** following Task 008-D runtime acceptance (`2b77f5e`; 6/6 manual categories, 525 automated tests) and community review documentation (`50960cb`).
-- Current direction: release preparation on `dev/release-preparation` to deploy a stable personal Windows production application (**Ambora Personal**) for real campaign preparation and RPG sessions.
-- All deferred (`F01`, `F02`, `F13`, `F16–F19`) and proposed (`F21–F36`) gameplay features remain **unapproved** during release preparation.
+- **Windows personal production release accepted**: **Ambora Personal `0.10.0-personal.1`** (built from accepted source checkpoint `8e2cd42`; installer `ambora-personal-0.10.0-personal.1-setup.exe`, SHA-256 `0D651D4DE9EDC1C979F6EF039B566A443099FAE336EEC7900B49ECE4ADF168AA`) passed all 9 installed Windows runtime acceptance categories across Tasks 009-C and 009-D. Subsequent Task 009-C/009-D commits are documentation-only (`PROJECT_LOG.md`, `BACKLOG.md`).
+- **Feature freeze remains in effect**: all deferred (`F01`, `F02`, `F13`, `F16–F19`) and proposed (`F21–F36`) gameplay features remain **unapproved**.
+- **Future priorities**: next development priorities will be informed by real campaign preparation and tabletop RPG gameplay experience with `0.10.0-personal.1`.
+- **Remaining release limitations**: unsigned Windows binaries, disabled LAN remote access (loopback-only), manual updates only, unverified long-duration (24-hour) memory stability, and untested macOS/Linux packaging.
 
 ## Planned core functionality
 
@@ -313,37 +314,37 @@ Source: [Issue #40](https://github.com/xetorthio/ambora/issues/40) (community pr
 
 ## Deferred technical and release work
 
-| ID  | Item                                                         | Priority | Status                                                                                                                                                                                                 |
-| --- | ------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| T01 | WebSocket, HTTP and remote interface hardening               | High     | Local loopback hardening implemented - Task 009-B (`dev/release-preparation`, pending runtime acceptance); phone/tablet LAN access & pairing intentionally deferred                                    |
-| T02 | Final security acceptance                                    | High     | Pre-installer security acceptance completed - Task 009-B (`dev/release-preparation`, 543 tests); pending Task 009-B manual checks & Task 009-C packaged installer verification                         |
-| T03 | Independent fork identity and Windows installer              | High     | Identity, profile/update isolation & loopback defaults accepted - Task 009-A (`08cda36`); Windows NSIS installer generation & packaged runtime verification open for Task 009-C                        |
-| T04 | Visible development application identity                     | Low      | Implemented & accepted - Task 009-A (`08cda36`: `Ambora Personal (DEV)` window title & `page-title-updated` guard)                                                                                     |
-| T05 | Remaining development dependency advisories                  | Low      | Assessed - Task 009-B (`0` prod vulns; `electron@45.5.0` clean; `ffmpeg-static` FFmpeg 6.1.1 local-only; `10` dev-only advisories accepted for personal release)                                       |
-| T06 | Outstanding platform-specific security verification          | Medium   | Open - Task 009-C (packaged Windows runtime, installer coexistence, bundled FFmpeg & desktop/remote verification)                                                                                      |
-| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Implemented - Task 009-B (`dev/release-preparation`, pending runtime acceptance; [Issue #84](https://github.com/xetorthio/ambora/issues/84))                                                           |
-| T08 | Investigate potential memory growth during idle operation    | High     | Investigated & narrow leak fixes implemented - Task 009-B (`dev/release-preparation`, pending owner Windows measurement; no 24h soak test; [Issue #85](https://github.com/xetorthio/ambora/issues/85)) |
-| T09 | Review remaining community architecture/security audit items | Medium   | Classified - Task 009-B (no material release blockers; remaining items deferred/cross-referenced; [Issue #26](https://github.com/xetorthio/ambora/issues/26))                                          |
+| ID  | Item                                                         | Priority | Status                                                                                                                                                                                                                   |
+| --- | ------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| T01 | WebSocket, HTTP and remote interface hardening               | High     | Local loopback hardening implemented & accepted in dev (`8e2cd42`) and installed Windows production (Tasks 009-B/009-D); phone/tablet LAN access & pairing intentionally deferred                                        |
+| T02 | Final security acceptance                                    | High     | Windows production acceptance completed - Tasks 009-B/009-C/009-D (`0.10.0-personal.1`, source `8e2cd42`, 543 tests, 9/9 installed runtime categories); reassess before any LAN, multi-platform, or public release       |
+| T03 | Independent fork identity and Windows installer              | High     | Completed - Tasks 009-A/009-C/009-D (`0.10.0-personal.1`, source `8e2cd42`, SHA-256 `0D651D4DE9EDC1C979F6EF039B566A443099FAE336EEC7900B49ECE4ADF168AA`; 9/9 installed Windows coexistence & runtime categories passed)   |
+| T04 | Visible development application identity                     | Low      | Implemented & accepted - Task 009-A (`08cda36`: `Ambora Personal (DEV)` window title & `page-title-updated` guard)                                                                                                       |
+| T05 | Remaining development dependency advisories                  | Low      | Assessed & accepted for personal release - Task 009-B (`8e2cd42`: `0` prod vulns; `electron@45.5.0` clean; `ffmpeg-static` FFmpeg 6.1.1 local-only; `10` dev-only advisories)                                            |
+| T06 | Outstanding platform-specific security verification          | Medium   | Windows-specific packaged runtime & FFmpeg acceptance completed - Tasks 009-C/009-D (`0.10.0-personal.1`, source `8e2cd42`); macOS/Linux packaging & verification remain untested/deferred                               |
+| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Implemented & accepted - Task 009-B (`8e2cd42`; [Issue #84](https://github.com/xetorthio/ambora/issues/84))                                                                                                              |
+| T08 | Investigate potential memory growth during idle operation    | High     | Investigated, narrow leak fixes accepted & short Windows memory test passed - Task 009-B (`8e2cd42`; 300→250→500→327 MB; long-duration stability unverified; [Issue #85](https://github.com/xetorthio/ambora/issues/85)) |
+| T09 | Review remaining community architecture/security audit items | Medium   | Classified & accepted - Task 009-B (`8e2cd42`: no material release blockers; remaining items deferred/cross-referenced; [Issue #26](https://github.com/xetorthio/ambora/issues/26))                                      |
 
 ### Technical & stability investigation notes
 
 #### T07 - Inconsistent ambient-to-music crossfade
 
-Source: [https://github.com/xetorthio/ambora/issues/84](https://github.com/xetorthio/ambora/issues/84) (High — implemented in Task 009-B, pending runtime acceptance).
+Source: [https://github.com/xetorthio/ambora/issues/84](https://github.com/xetorthio/ambora/issues/84) (High — implemented and accepted in Task 009-B at `8e2cd42`).
 
 - Reproduced in automated tests and fixed in `src/renderer/src/audio/AudioEngine.ts`: transitioning from an actively playing ambient-only climate to a music climate now uses the destination `climate.crossfadeDuration` consistently across ambient layers, incoming music, and fade animations (deferring `YouTubeAGC` start until fade completion), while preserving `1 s` `FADE_IN_DURATION` for cold-start from idle or from a paused ambient-only climate.
 
 #### T08 - Potential memory growth during idle operation
 
-Source: [https://github.com/xetorthio/ambora/issues/85](https://github.com/xetorthio/ambora/issues/85) (High — investigated in Task 009-B, pending owner Windows measurement).
+Source: [https://github.com/xetorthio/ambora/issues/85](https://github.com/xetorthio/ambora/issues/85) (High — investigated and short-test accepted in Task 009-B at `8e2cd42`).
 
 - An upstream Linux user reported significant memory growth after approximately 23 hours of idle operation.
 - Task 009-B inspection distinguished intentional deduplicated session caches (`AmbientEngine.bufferCache`, `SoundboardEngine.buffers`) and the intentional `YouTubePlayer.orphanedContainers` boundary from three confirmed narrow resource leaks fixed in `AudioEngine.ts` (previous `NormalizationChain` disposal on channel player replacement), `YouTubeAGC.ts` (`startSeq` cancellation across pending `getDisplayMedia()`), and `CrossfadeManager.ts` (`activeFades` cleanup on completion).
-- A full 24-hour soak test has **not** been performed for the initial personal release; owner runtime verification uses a short Windows Task Manager / DevTools measurement procedure. Optional `AudioBuffer` memory budgets remain deferred.
+- Owner short Windows runtime test (`8e2cd42`): initial idle `300 MB` → after 5 min idle `250 MB` → after repeated playback `500 MB` → after 2 min idle `327 MB` (no release-blocking memory growth observed). **Long-duration stability (24-hour soak) remains unverified.** Optional `AudioBuffer` memory budgets remain deferred.
 
 #### T09 - Additional community audit recommendations
 
-Source: [https://github.com/xetorthio/ambora/issues/26](https://github.com/xetorthio/ambora/issues/26) (classified in Task 009-B; no material blockers remaining for personal local-only release).
+Source: [https://github.com/xetorthio/ambora/issues/26](https://github.com/xetorthio/ambora/issues/26) (classified and accepted in Task 009-B at `8e2cd42`; no material blockers remaining for personal local-only release).
 
 Preserve the following deferred topics for future technical maintenance (already-addressed security/stability controls from Tasks 001, 002, 009-A, and 009-B are recorded in `PROJECT_LOG.md`):
 
@@ -353,12 +354,13 @@ Preserve the following deferred topics for future technical maintenance (already
 - Bounded resource and YouTube player lifecycles (cross-reference **T08** — proven leaks fixed in Task 009-B; `orphanedContainers` workaround retained until playback exit).
 - Remote synchronization and IPC churn reduction (cross-reference **F16**).
 - Cold-start performance measurement.
-- Platform-specific FFmpeg packaging verification (cross-reference **T03**, **T06** / Task 009-C).
+- Platform-specific FFmpeg packaging verification (cross-reference **T03**, **T06** — Windows x64 packaged CLI and installed runtime accepted in Tasks 009-C/009-D; macOS/Linux untested).
 - Incremental `AudioEngine` maintainability improvements where justified.
+- Minor future packaging hygiene: exclude benign non-runtime repository files (`docs/`, `tests/`, `website/`, root markdown files) from `electron-builder.yml` `files:` in a later release pass.
 
 Do not assume that historical audit findings still apply to our current implementation; verify against the current codebase before acting.
 
-Keep production and development remote access loopback-only until LAN authentication and transport security are explicitly implemented. Packaged Windows installer verification remains gated on Task 009-C.
+Keep production and development remote access loopback-only until LAN authentication and transport security are explicitly implemented. `Ambora Personal 0.10.0-personal.1` (source `8e2cd42`) is accepted for personal Windows production use; future updates remain manual and macOS/Linux packaging remains untested.
 
 ## Community contribution references
 

@@ -1005,6 +1005,81 @@ Remaining limitations:
   - Task 009-B live `ambora-dev` checks: host browser remote on `http://127.0.0.1:3100` (controls, CSP with zero console errors, no LAN binding even with `AMBORA_DEV_ALLOW_LAN=1`), audible ambient-to-music crossfade using destination `crossfadeDuration` vs `1 s` cold-start, YouTube AGC and soundboard ducking intact, and short Windows Task Manager / DevTools memory check across idle + repeated climate activations.
   - Packaged Windows NSIS installer generation, installation coexistence with upstream Ambora, packaged `/desktop/` + YouTube + `local-audio://` + bundled FFmpeg verification (`T03`, `T06`, `T02`) remain scheduled for **Task 009-C**.
 
+### Task 009-B — Runtime Acceptance (2026-12-02)
+
+- All five Task 009-B manual acceptance categories and **543 automated tests** across 59 test files passed at committed checkpoint `8e2cd42`.
+- **Owner Windows runtime memory measurements (`T08` short test)**:
+  - Initial idle: **300 MB**
+  - After 5 minutes idle: **250 MB**
+  - After repeated playback: **500 MB**
+  - After 2 minutes idle: **327 MB**
+  - No release-blocking memory behaviour was observed during this short test. **Long-duration stability (e.g., 24-hour soak) remains unverified.**
+
+### Task 009-C — Windows Release Candidate (2026-12-02)
+
+- **Scope & pre-build verification (`dev/release-preparation`, clean `HEAD` `8e2cd4293fe1ad1ff4034c6b5ccf77b5abf99b0e`, release `0.10.0-personal.1`)**:
+  - Feature freeze remained active; zero source edits, zero dependency upgrades, no installer executed or launched, and no commit/tag/publish performed.
+  - Confirmed `package.json` and `package-lock.json` match (`ambora-personal@0.10.0-personal.1`), all `849` installed non-optional packages match `package-lock.json` (`102` optional platform-specific packages skipped, `0` mismatches), independent identity/profile settings remain intact (`io.github.endimion75.ambora`, `Ambora Personal`, `%APPDATA%/ambora-personal`, `%APPDATA%/ambora-dev`), publishing and automatic updates remain disabled (`publish: null`, `--publish never`, `AUTO_UPDATE_ENABLED = false`, `.github/workflows/release.yml` disabled), and dev/prod servers remain loopback-only (`127.0.0.1`).
+- **Installer build**:
+  - Executed `npm.cmd run dist:win -- --x64` (`electron-builder@26.18.0`, `electron@45.5.0`, `win32`/`x64`, NSIS `3.0.4.1`, `oneClick=true`, `perMachine=false`, `--publish never`). Succeeded with exit code `0` and zero source changes.
+- **Artifact verification (completed — static/CLI inspection only; app NOT installed or launched)**:
+  - **Installer artifact**: `dist/ambora-personal-0.10.0-personal.1-setup.exe`
+    - Size: `149,631,425` bytes (`142.70 MiB`)
+    - SHA-256: `0D651D4DE9EDC1C979F6EF039B566A443099FAE336EEC7900B49ECE4ADF168AA`
+    - Architecture: `x86 (i386)` NSIS 3.0.4.1 one-click per-user wrapper installing the **`x64 (AMD64)`** application payload (`archs=x64`).
+    - PE VersionInfo: `ProductName: Ambora Personal`, `FileVersion: 0.10.0-personal.1`, `ProductVersion: 0.10.0-personal.1`, `CompanyName: Jonathan Leibiusky`, `LegalCopyright: Copyright © 2026 Jonathan Leibiusky`.
+  - **Unpacked application executable**: `dist/win-unpacked/ambora-personal.exe`
+    - Size: `250,665,984` bytes (`239.05 MiB`)
+    - SHA-256: `134663452C6DF0907F1148352ACAD8E8F98E4FB9C3A5DA04ED6BD72E6D813D26`
+    - Architecture: `x64 (AMD64)`, PE VersionInfo `ProductName: Ambora Personal`, `InternalName: ambora-personal`, `FileVersion: 0.10.0-personal.1`, `ProductVersion: 0.10.0.0`, ASAR integrity resource embedded.
+  - **Windows signing status**: `NotSigned` (unsigned local personal build) on installer, `ambora-personal.exe`, and unpacked `ffmpeg.exe`; Windows SmartScreen warning is expected on first run.
+  - **Packaged `app.asar` (`44,081,946` bytes) & `resources/remote/`**:
+    - Verified `out/main/index.js` (`315,891` B) and `out/preload/index.js` (`5,942` B) are byte-identical to build outputs; `out/renderer/index.html` (`2,233` B) and hashed JS/CSS/font assets present; `package.json` carries `ambora-personal@0.10.0-personal.1` and fork repository URL.
+    - Verified compiled `out/main/index.js` contains `io.github.endimion75.ambora` and `ambora-personal`, has `isAutoUpdateSupported() { return false; }`, and contains zero `com.electron` or `xetorthio` strings.
+    - Verified `resources/remote/` contains all 5 browser remote files (`index.html`, `logomark.svg`, `remote.css`, `remote.js`, `sound-icons.js`) byte-identical to repository `remote/`.
+    - Verified **zero** update manifests (`app-update.yml`, `dev-app-update.yml`, `latest.yml`) anywhere in `dist/` or `app.asar`, and **zero** `.env` files, credentials, certificates, private campaign files (`campaigns.json`, `ambora-data`, `lufs-cache`, `.ambora`, `.ambora.zip`), `src/` sources, or user audio files. _(Minor non-blocking observation: inherited upstream `electron-builder.yml` `files:` exclusions omit `src/` but still pack benign repository files such as `docs/`, `tests/`, `website/`, and markdown docs inside `app.asar`; tracked as a low-priority future bundle-hygiene cleanup, not a release blocker.)_
+  - **Unpacked FFmpeg (`dist/win-unpacked/resources/app.asar.unpacked/node_modules/ffmpeg-static/ffmpeg.exe`)**:
+    - Architecture: `x64 (AMD64)`, unpacked outside `app.asar` matching `getFfmpegPath()`'s `app.asar` → `app.asar.unpacked` resolution.
+    - Executed `-version`: confirmed `ffmpeg version 6.1.1-essentials_build-www.gyan.dev`.
+    - Executed against a disposable 2-second 440 Hz PCM WAV fixture using Ambora's exact `-protocol_whitelist file -format_whitelist mp3,wav,ogg,flac,mov,aac,matroska` flags: probe exited `0` (`Stream #0:0: Audio: pcm_s16le, 44100 Hz, 1 channels`) and `ebur128=framelog=verbose` LUFS analysis exited `0` (`Integrated loudness: -14.0 LUFS`); disposable fixture removed immediately afterward.
+  - **Expected install & production profile paths**:
+    - Install directory (per-user one-click NSIS): `%LOCALAPPDATA%\Programs\ambora-personal\` (`ambora-personal.exe`, `Uninstall ambora-personal.exe`, NSIS UUIDv5 `d01df766-f426-52f9-a721-ac9904a45b91`, `deleteAppDataOnUninstall: false`).
+    - Production profile: `%APPDATA%\ambora-personal` (`session-data`, `ambora-data`) — strictly separate from upstream `%APPDATA%\Ambora` and dev `%APPDATA%\ambora-dev`.
+- **Remaining verification (installed runtime acceptance — NOT yet performed; production deployment NOT complete)**:
+  - Owner must back up `%APPDATA%\Ambora` and `%APPDATA%\ambora-dev`, install `dist\ambora-personal-0.10.0-personal.1-setup.exe` alongside original Ambora, and complete live packaged runtime acceptance (identity, profile/Chromium isolation, packaged `http://localhost:3000/desktop/` & `http://127.0.0.1:3000` browser remote, local audio + YouTube + Windows AGC, packaged FFmpeg probing & LUFS normalization, persistence/restart, `.ambora` & `.ambora.zip` round trips with disposable test campaigns, and before/after integrity checks on upstream & dev profiles).
+  - `T03`, `T06`, and final `T02` runtime acceptance remain **open** until owner packaged runtime verification completes.
+
+### Task 009-D — Production Release Acceptance (2026-12-02)
+
+- **Outcome**: **Tasks 009-C and 009-D completed.** **Ambora Personal `0.10.0-personal.1`** is **accepted for personal Windows production use**.
+- **Accepted release provenance (source vs. documentation-only commits)**:
+  - Built directly from accepted source checkpoint **`8e2cd42`** (`8e2cd4293fe1ad1ff4034c6b5ccf77b5abf99b0e`, 543 automated tests across 59 files).
+  - Installer: `ambora-personal-0.10.0-personal.1-setup.exe`
+  - SHA-256: `0D651D4DE9EDC1C979F6EF039B566A443099FAE336EEC7900B49ECE4ADF168AA`
+  - Subsequent Task 009-C and Task 009-D updates are **documentation-only** (`PROJECT_LOG.md`, `BACKLOG.md`) with zero modifications to application code, dependencies, or packaging configuration.
+- **Installed Windows runtime acceptance results (9 / 9 PASS)**:
+  - **PASS** — Installation coexistence (installed alongside original Ambora without overwriting installation, shortcuts, or app entries).
+  - **PASS** — Production identity (`Ambora Personal v0.10.0-personal.1`, `ambora-personal.exe`, independent identity).
+  - **PASS** — Profile isolation (`%APPDATA%\ambora-personal` and `session-data` isolated from upstream and dev profiles).
+  - **PASS** — Packaged remote (loopback-only packaged renderer and host browser remote on `127.0.0.1:3000`).
+  - **PASS** — Audio engine (local music, ambience, crossfade, soundboard ducking, and YouTube playback with Windows AGC).
+  - **PASS** — FFmpeg integration (packaged unpacked FFmpeg probing and LUFS normalization).
+  - **PASS** — Persistence (campaign edits persisted across application restart).
+  - **PASS** — Backup and restore (configuration-only `.ambora` export/import and portable `.ambora.zip` backup/restoration).
+  - **PASS** — Final isolation verification (original Ambora and `ambora-dev` profiles verified unchanged before and after testing).
+- **Backlog closures**:
+  - **`T03`** completed (independent fork identity and verified Windows x64 installer).
+  - **`T02`** and **`T06`** Windows-specific production acceptance completed (packaged loopback remote also verified under **`T01`**).
+- **Remaining documented limitations**:
+  - **Unsigned binaries**: Installer, `ambora-personal.exe`, and `ffmpeg.exe` are unsigned (`NotSigned`; Windows SmartScreen warning expected on first execution).
+  - **Disabled LAN access**: Remote server remains strictly loopback-only (`127.0.0.1`); phone/tablet LAN access and pairing remain deferred (`T01`).
+  - **Manual updates**: Automatic update checks and GitHub release publishing remain disabled; future updates are built and installed manually.
+  - **Unverified long-duration memory stability**: Short Windows runtime testing passed (`300 → 250 → 500 → 327 MB`), but extended/24-hour soak testing has not been performed (`T08`).
+  - **Untested macOS/Linux packaging**: Packaging and platform-specific runtime verification have only been performed on Windows x64 (`T06`).
+- **Direction & ongoing feature freeze**:
+  - The **feature freeze remains in effect**; all deferred (`F01`, `F02`, `F13`, `F16–F19`) and proposed (`F21–F36`) features remain unapproved.
+  - Future development priorities will be informed by real campaign preparation and tabletop RPG gameplay experience with `Ambora Personal 0.10.0-personal.1`.
+
 ## 10. Ambora Community Review (2026-12-01)
 
 Independent functional inventory and targeted source inspection of the Ambora upstream repository, community forks, issues, and pull requests conducted on `2026-12-01`:
