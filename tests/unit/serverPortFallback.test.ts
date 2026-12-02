@@ -209,23 +209,24 @@ describe('resolveServerConfig, port ranges, and getAdvertisedHost', () => {
     ])
   })
 
-  it('allows explicit LAN opt-in in development mode while preserving the dev port range', () => {
+  it('keeps development loopback-only even when AMBORA_DEV_ALLOW_LAN is set (LAN access deferred)', () => {
     expect(resolveServerConfig({ isPackaged: false, env: { AMBORA_DEV_ALLOW_LAN: '1' } })).toEqual({
-      host: LAN_HOST,
+      host: LOOPBACK_HOST,
       defaultPort: DEV_DEFAULT_PORT,
       portAttempts: PORT_ATTEMPTS,
-      allowLan: true,
+      allowLan: false,
     })
 
     expect(
       resolveServerConfig({ isPackaged: false, env: { AMBORA_DEV_ALLOW_LAN: 'true' } }),
     ).toEqual({
-      host: LAN_HOST,
+      host: LOOPBACK_HOST,
       defaultPort: DEV_DEFAULT_PORT,
       portAttempts: PORT_ATTEMPTS,
-      allowLan: true,
+      allowLan: false,
     })
 
+    expect(getAdvertisedHost(LOOPBACK_HOST)).toBe(LOOPBACK_HOST)
     expect(getAdvertisedHost(LAN_HOST)).toBe(getLocalIP())
   })
 

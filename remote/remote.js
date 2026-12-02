@@ -274,7 +274,8 @@
 
   // ── Icon Renderer ──
   function icon(name, size) {
-    var s = size || 24
+    var s = Number(size) || 24
+    if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(ICONS, name)) return ''
     var nodes = ICONS[name]
     if (!nodes) return ''
     var inner = ''
@@ -730,7 +731,7 @@
     }
 
     // Now playing dot color
-    dom.nowPlayingDot.style.background = activeClimate ? activeClimate.color : ''
+    dom.nowPlayingDot.style.background = activeClimate ? safeColor(activeClimate.color) : ''
   }
 
   // ── Ambient Drawer ──
@@ -914,10 +915,14 @@
 
   function soundboardProgress(activity) {
     if (!activity || !activity.playing) return ''
-    if (!activity.durationMs) {
+    if (
+      typeof activity.durationMs !== 'number' ||
+      !isFinite(activity.durationMs) ||
+      activity.durationMs <= 0
+    ) {
       return '<span class="soundboard__indicator soundboard__loop" aria-hidden="true"></span>'
     }
-    if (!activity.startedAtMs) return ''
+    if (typeof activity.startedAtMs !== 'number' || !isFinite(activity.startedAtMs)) return ''
     var elapsed = Math.max(0, Date.now() - activity.startedAtMs)
     var remaining = Math.max(0, activity.durationMs - elapsed)
     if (remaining === 0) return ''
@@ -932,7 +937,7 @@
   }
 
   function renderSoundboardActivity(soundId) {
-    var item = dom.soundboardList.querySelector('[data-sound-id="' + CSS.escape(soundId) + '"]')
+    var item = dom.soundboardList.querySelector('[data-sound-id="' + escapeCssValue(soundId) + '"]')
     if (!item) return
     var key = item.querySelector('.soundboard__key')
     var activity = state.soundboardRuntime[soundId]
@@ -985,7 +990,7 @@
         '">' +
         '<button class="ambient-layer__toggle" role="switch" aria-checked="false" ' +
         'aria-label="Toggle ' +
-        escapeHtml(layer.name) +
+        escapeAttr(layer.name) +
         '"><span class="ambient-layer__dot"></span></button>' +
         '<span class="ambient-layer__meter" aria-hidden="true">' +
         '<span></span><span></span><span></span>' +
@@ -996,7 +1001,7 @@
         '<input class="ambient-layer__volume" type="range" min="0" max="100" value="' +
         vol +
         '" aria-label="' +
-        escapeHtml(layer.name) +
+        escapeAttr(layer.name) +
         ' volume">' +
         '</div>'
     }
@@ -1012,7 +1017,9 @@
       var runtime = layerRuntime(layer)
 
       if (layer.mode === 'oneshot' || layer.mode === 'sequence') {
-        var pad = dom.ambientShots.querySelector('[data-layer-id="' + layer.id + '"]')
+        var pad = dom.ambientShots.querySelector(
+          '[data-layer-id="' + escapeCssValue(layer.id) + '"]',
+        )
         if (pad) {
           pad.setAttribute('data-enabled', runtime.enabled ? 'true' : 'false')
           pad.setAttribute('data-sounding', runtime.sounding ? 'true' : 'false')
@@ -1026,7 +1033,9 @@
         continue
       }
 
-      var row = dom.ambientLayers.querySelector('[data-layer-id="' + layer.id + '"]')
+      var row = dom.ambientLayers.querySelector(
+        '[data-layer-id="' + escapeCssValue(layer.id) + '"]',
+      )
       if (!row) continue
 
       row.setAttribute('data-enabled', runtime.enabled ? 'true' : 'false')
@@ -1042,7 +1051,7 @@
   }
 
   function flashShot(layerId) {
-    var pad = dom.ambientShots.querySelector('[data-layer-id="' + layerId + '"]')
+    var pad = dom.ambientShots.querySelector('[data-layer-id="' + escapeCssValue(layerId) + '"]')
     if (!pad) return
     pad.classList.add('firing')
     if (ambientFlashTimers[layerId]) clearTimeout(ambientFlashTimers[layerId])
@@ -1061,13 +1070,16 @@
 
       if (isActive) {
         card.classList.add('active')
-        var color = card.style.getPropertyValue('--card-color')
+        var color = safeColor(card.style.getPropertyValue('--card-color').trim())
         card.style.borderColor = color
         card.style.background = hexToRgba(color, 0.28)
       } else {
         card.classList.remove('active')
         card.style.borderColor = 'transparent'
-        card.style.background = hexToRgba(card.style.getPropertyValue('--card-color'), 0.18)
+        card.style.background = hexToRgba(
+          safeColor(card.style.getPropertyValue('--card-color').trim()),
+          0.18,
+        )
       }
     }
 
@@ -1106,17 +1118,14 @@
         bar.className = 'climate-card__fade-bar'
         bar.setAttribute('data-started-at', String(fa.startedAt))
         var animName = fa.direction === 'in' ? 'bar-fill' : 'bar-drain'
-        var color = card.style.getPropertyValue('--card-color')
-        bar.style.cssText =
-          'background:' +
-          color +
-          'CC;box-shadow:0 0 6px ' +
-          color +
-          '80;animation:' +
-          animName +
-          ' ' +
-          fa.durationMs +
-          'ms linear forwards'
+        var color = safeColor(card.style.getPropertyValue('--card-color').trim())
+        var durationMs =
+          typeof fa.durationMs === 'number' && isFinite(fa.durationMs) && fa.durationMs >= 0
+            ? Math.round(fa.durationMs)
+            : 0
+        bar.style.background = color + 'CC'
+        bar.style.boxShadow = '0 0 6px ' + color + '80'
+        bar.style.animation = animName + ' ' + durationMs + 'ms linear forwards'
         card.appendChild(bar)
       } else if (existing) {
         existing.parentNode.removeChild(existing)
@@ -1166,6 +1175,14 @@
       .replace(/'/g, '&#39;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
+  }
+
+  function escapeCssValue(str) {
+    var value = String(str)
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      return CSS.escape(value)
+    }
+    return value.replace(/[^a-zA-Z0-9_-]/g, '\\$&')
   }
 
   // ── Volume Slider Interaction Guard ──

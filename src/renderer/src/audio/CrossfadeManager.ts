@@ -22,7 +22,15 @@ export class CrossfadeManager {
 
     controller.rampTo(targetVolume, durationSec)
 
-    const timeoutId = onComplete ? setTimeout(onComplete, durationSec * 1000 + 50) : null
+    const timeoutId = onComplete
+      ? setTimeout(
+          () => {
+            this.activeFades.delete(channelId)
+            onComplete()
+          },
+          durationSec * 1000 + 50,
+        )
+      : null
 
     this.activeFades.set(channelId, { channelId, controller, timeoutId })
   }

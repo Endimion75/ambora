@@ -533,6 +533,11 @@ export class AudioEngine {
       }
       channel.volumeController = null
       channel.youtubeVolumeStage = null
+      const normChain = this.channelNormChains.get(channel.id)
+      if (normChain) {
+        normChain.dispose()
+        this.channelNormChains.delete(channel.id)
+      }
       channel.player.stop()
       channel.player.dispose()
       channel.player = null
@@ -1463,6 +1468,9 @@ export class AudioEngine {
     }
 
     const previousState = this.engineState
+    const previousClimateId = storeState.activeClimateId
+    const wasActiveAmbient =
+      previousState === 'ambient' && storeState.isPlaying && !storeState.isFadingToSilence
     const supersedesActivation = this.isActivationLoading
     const mySeq = ++this.activationSeq
     this.isActivationLoading = true
@@ -1541,11 +1549,14 @@ export class AudioEngine {
       if (this.channelB) this.disposeChannel(this.channelB)
       this.activeChannelId = 'A'
 
-      // Coming from an ambient-only scene there is a live ambient stack to swap
-      // out, so use the scene crossfade rather than the short cold-start fade.
+      const fadeDuration = wasActiveAmbient ? climate.crossfadeDuration : FADE_IN_DURATION
+
+      // Coming from an active ambient-only scene there is a live ambient stack to
+      // swap out, so use the destination climate crossfade consistently for both
+      // the ambient swap and incoming music rather than the short cold-start fade.
       this.ambient.startClimate(
         useAmbientPresetStore.getState().resolveClimate(climate),
-        previousState === 'ambient' ? climate.crossfadeDuration : FADE_IN_DURATION,
+        fadeDuration,
       )
 
       const channel = this.getChannel('A')
@@ -1569,22 +1580,40 @@ export class AudioEngine {
         channel.state = 'active'
         this.engineState = 'playing'
 
-        if (track.source === 'youtube') {
+        if (!wasActiveAmbient && track.source === 'youtube') {
           this.startYouTubeAGC(channel)
         }
         const store = useAudioStore.getState()
         store.clearAllFadeAnimations()
+        const now = Date.now()
+        const durationMs = fadeDuration * 1000
+        if (wasActiveAmbient && previousClimateId && previousClimateId !== climate.id) {
+          store.startFadeAnimation({
+            climateId: previousClimateId,
+            direction: 'out',
+            durationMs,
+            startedAt: now,
+          })
+        }
         store.startFadeAnimation({
           climateId: climate.id,
           direction: 'in',
-          durationMs: FADE_IN_DURATION * 1000,
-          startedAt: Date.now(),
+          durationMs,
+          startedAt: now,
         })
+        const incomingTrackSource = track.source
         this.crossfadeManager.fadeChannel(
           'A',
           channel.volumeController!,
           this.getVolume01(),
-          FADE_IN_DURATION,
+          fadeDuration,
+          () => {
+            if (this.activationSeq !== mySeq) return
+            if (wasActiveAmbient && incomingTrackSource === 'youtube') {
+              this.startYouTubeAGC(channel)
+            }
+            useAudioStore.getState().clearAllFadeAnimations()
+          },
         )
       } else {
         // Try next eligible tracks without repeating played/failed tracks in once mode

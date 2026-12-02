@@ -313,56 +313,52 @@ Source: [Issue #40](https://github.com/xetorthio/ambora/issues/40) (community pr
 
 ## Deferred technical and release work
 
-| ID  | Item                                                         | Priority | Status                                                                                                                                                                 |
-| --- | ------------------------------------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T01 | WebSocket, HTTP and remote interface hardening               | High     | Deferred - Task 002-D3 / Task 009-B (remote protocol hardening & phone/tablet LAN access decisions)                                                                    |
-| T02 | Final security acceptance                                    | High     | Deferred - Task 002-E / pre-release acceptance                                                                                                                         |
-| T03 | Independent fork identity and Windows installer              | High     | In progress - Task 009-A (`dev/release-preparation`: identity, profile/update isolation & loopback defaults implemented; installer build & runtime acceptance pending) |
-| T04 | Visible development application identity                     | Low      | Implemented - Task 009-A (`dev/release-preparation`, pending runtime acceptance: `Ambora Personal (DEV)` window title & `page-title-updated` guard)                    |
-| T05 | Remaining development dependency advisories                  | Low      | Reassess before release                                                                                                                                                |
-| T06 | Outstanding platform-specific security verification          | Medium   | Deferred                                                                                                                                                               |
-| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Proposed — investigate before release ([Issue #84](https://github.com/xetorthio/ambora/issues/84))                                                                     |
-| T08 | Investigate potential memory growth during idle operation    | High     | Proposed — stability investigation before release ([Issue #85](https://github.com/xetorthio/ambora/issues/85))                                                         |
-| T09 | Review remaining community architecture/security audit items | Medium   | Proposed — review during technical maintenance ([Issue #26](https://github.com/xetorthio/ambora/issues/26))                                                            |
+| ID  | Item                                                         | Priority | Status                                                                                                                                                                                                 |
+| --- | ------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| T01 | WebSocket, HTTP and remote interface hardening               | High     | Local loopback hardening implemented - Task 009-B (`dev/release-preparation`, pending runtime acceptance); phone/tablet LAN access & pairing intentionally deferred                                    |
+| T02 | Final security acceptance                                    | High     | Pre-installer security acceptance completed - Task 009-B (`dev/release-preparation`, 543 tests); pending Task 009-B manual checks & Task 009-C packaged installer verification                         |
+| T03 | Independent fork identity and Windows installer              | High     | Identity, profile/update isolation & loopback defaults accepted - Task 009-A (`08cda36`); Windows NSIS installer generation & packaged runtime verification open for Task 009-C                        |
+| T04 | Visible development application identity                     | Low      | Implemented & accepted - Task 009-A (`08cda36`: `Ambora Personal (DEV)` window title & `page-title-updated` guard)                                                                                     |
+| T05 | Remaining development dependency advisories                  | Low      | Assessed - Task 009-B (`0` prod vulns; `electron@45.5.0` clean; `ffmpeg-static` FFmpeg 6.1.1 local-only; `10` dev-only advisories accepted for personal release)                                       |
+| T06 | Outstanding platform-specific security verification          | Medium   | Open - Task 009-C (packaged Windows runtime, installer coexistence, bundled FFmpeg & desktop/remote verification)                                                                                      |
+| T07 | Investigate inconsistent ambient-to-music crossfade          | High     | Implemented - Task 009-B (`dev/release-preparation`, pending runtime acceptance; [Issue #84](https://github.com/xetorthio/ambora/issues/84))                                                           |
+| T08 | Investigate potential memory growth during idle operation    | High     | Investigated & narrow leak fixes implemented - Task 009-B (`dev/release-preparation`, pending owner Windows measurement; no 24h soak test; [Issue #85](https://github.com/xetorthio/ambora/issues/85)) |
+| T09 | Review remaining community architecture/security audit items | Medium   | Classified - Task 009-B (no material release blockers; remaining items deferred/cross-referenced; [Issue #26](https://github.com/xetorthio/ambora/issues/26))                                          |
 
 ### Technical & stability investigation notes
 
 #### T07 - Inconsistent ambient-to-music crossfade
 
-Source: [https://github.com/xetorthio/ambora/issues/84](https://github.com/xetorthio/ambora/issues/84) (High — investigate before release).
+Source: [https://github.com/xetorthio/ambora/issues/84](https://github.com/xetorthio/ambora/issues/84) (High — implemented in Task 009-B, pending runtime acceptance).
 
-- Targeted inspection of `src/renderer/src/audio/AudioEngine.ts` at commit `5eb3e92` confirmed that the ambient transition can use the configured climate crossfade duration while incoming music still uses the fixed one-second `FADE_IN_DURATION`.
-- Runtime reproduction and intended transition semantics must be established before changing the implementation.
+- Reproduced in automated tests and fixed in `src/renderer/src/audio/AudioEngine.ts`: transitioning from an actively playing ambient-only climate to a music climate now uses the destination `climate.crossfadeDuration` consistently across ambient layers, incoming music, and fade animations (deferring `YouTubeAGC` start until fade completion), while preserving `1 s` `FADE_IN_DURATION` for cold-start from idle or from a paused ambient-only climate.
 
 #### T08 - Potential memory growth during idle operation
 
-Source: [https://github.com/xetorthio/ambora/issues/85](https://github.com/xetorthio/ambora/issues/85) (High — stability investigation before release).
+Source: [https://github.com/xetorthio/ambora/issues/85](https://github.com/xetorthio/ambora/issues/85) (High — investigated in Task 009-B, pending owner Windows measurement).
 
 - An upstream Linux user reported significant memory growth after approximately 23 hours of idle operation.
-- Our `AmbientEngine` and `SoundboardEngine` maintain decoded `AudioBuffer` caches without explicit memory budgets.
-- These observations do **not** establish that our Windows build exhibits the reported memory leak.
-- Investigate through controlled measurements rather than speculative refactoring.
+- Task 009-B inspection distinguished intentional deduplicated session caches (`AmbientEngine.bufferCache`, `SoundboardEngine.buffers`) and the intentional `YouTubePlayer.orphanedContainers` boundary from three confirmed narrow resource leaks fixed in `AudioEngine.ts` (previous `NormalizationChain` disposal on channel player replacement), `YouTubeAGC.ts` (`startSeq` cancellation across pending `getDisplayMedia()`), and `CrossfadeManager.ts` (`activeFades` cleanup on completion).
+- A full 24-hour soak test has **not** been performed for the initial personal release; owner runtime verification uses a short Windows Task Manager / DevTools measurement procedure. Optional `AudioBuffer` memory budgets remain deferred.
 
 #### T09 - Additional community audit recommendations
 
-Source: [https://github.com/xetorthio/ambora/issues/26](https://github.com/xetorthio/ambora/issues/26) (review during technical maintenance and release preparation).
+Source: [https://github.com/xetorthio/ambora/issues/26](https://github.com/xetorthio/ambora/issues/26) (classified in Task 009-B; no material blockers remaining for personal local-only release).
 
-Preserve the following topics for targeted review (cross-referenced with existing items rather than duplicated; much of the original audit overlaps work already completed in Tasks 001 and 002):
+Preserve the following deferred topics for future technical maintenance (already-addressed security/stability controls from Tasks 001, 002, 009-A, and 009-B are recorded in `PROJECT_LOG.md`):
 
-- Remote pairing/authentication and protocol hardening (cross-reference **T01**, **T02**).
+- Remote LAN pairing/authentication (cross-reference **T01** — LAN access intentionally disabled/deferred).
 - Decoded audio cache memory budgets (cross-reference **T08**).
 - User-facing diagnostic export.
-- Bounded resource and YouTube player lifecycles (cross-reference **T08**).
+- Bounded resource and YouTube player lifecycles (cross-reference **T08** — proven leaks fixed in Task 009-B; `orphanedContainers` workaround retained until playback exit).
 - Remote synchronization and IPC churn reduction (cross-reference **F16**).
 - Cold-start performance measurement.
-- Platform-specific FFmpeg packaging verification (cross-reference **T03**, **T06**).
+- Platform-specific FFmpeg packaging verification (cross-reference **T03**, **T06** / Task 009-C).
 - Incremental `AudioEngine` maintainability improvements where justified.
 
 Do not assume that historical audit findings still apply to our current implementation; verify against the current codebase before acting.
 
-Keep development access loopback-only until remote access
-safeguards have been addressed. Do not install fork builds
-until application identity and production isolation are verified.
+Keep production and development remote access loopback-only until LAN authentication and transport security are explicitly implemented. Packaged Windows installer verification remains gated on Task 009-C.
 
 ## Community contribution references
 

@@ -49,6 +49,7 @@ export class YouTubeAGC {
   private getVolume01: (() => number) | null = null
   private shouldHoldGain: (() => boolean) | null = null
   private active = false
+  private startSeq = 0
 
   async start(
     audioContext: AudioContext,
@@ -59,16 +60,31 @@ export class YouTubeAGC {
     if (this.active) return
     if (!AGC_SUPPORTED) return
 
+    const seq = ++this.startSeq
     this.onGainChange = onGainChange
     this.getVolume01 = getVolume01
     this.shouldHoldGain = shouldHoldGain ?? null
     this.currentGain = 1.0
 
     try {
-      this.stream = await navigator.mediaDevices.getDisplayMedia({
+      const stream = await navigator.mediaDevices.getDisplayMedia({
         audio: true,
         video: true,
       })
+
+      // If stop() or a newer start() ran while getDisplayMedia() was pending,
+      // release the acquired stream immediately instead of leaking a loopback
+      // capture and RAF loop.
+      if (this.startSeq !== seq) {
+        for (const track of stream.getTracks()) {
+          if (track.readyState === 'live') {
+            track.stop()
+          }
+        }
+        return
+      }
+
+      this.stream = stream
 
       // Discard video tracks — we only need audio
       for (const vt of this.stream.getVideoTracks()) {
@@ -91,12 +107,20 @@ export class YouTubeAGC {
       this.active = true
       this.tick()
     } catch {
-      this.cleanup()
+      if (this.startSeq === seq) {
+        this.cleanup()
+      }
     }
   }
 
   stop(): void {
-    if (!this.active) return
+    this.startSeq++
+    if (!this.active) {
+      this.onGainChange = null
+      this.getVolume01 = null
+      this.shouldHoldGain = null
+      return
+    }
     this.active = false
 
     if (this.rafId !== null) {
